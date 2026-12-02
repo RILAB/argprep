@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Estimate diversity and plot the SFS from haploid all-sites VCFs."""
+"""Estimate diversity in windows and plot the SFS from haploid all-sites VCFs."""
 
 import argparse
 import gzip
@@ -13,9 +13,13 @@ from collections import Counter
 from pathlib import Path
 
 if __package__:
-    from .deletion_tajima_d import MAX_HAPLOTYPES, block_statistics, expected, pairwise
+    from .deletion_sfs import expected, pairwise
+    from .deletion_window import MAX_WINDOW_HAPLOTYPES, block_statistics, single_deletion_window
+    from .ferretti_variance import tajima_d as ferretti_tajima_d
 else:
-    from deletion_tajima_d import MAX_HAPLOTYPES, block_statistics, expected, pairwise
+    from deletion_sfs import expected, pairwise
+    from deletion_window import MAX_WINDOW_HAPLOTYPES, block_statistics, single_deletion_window
+    from ferretti_variance import tajima_d as ferretti_tajima_d
 
 BASES = set("ACGT")
 NUCLEOTIDES = BASES | {"N"}
@@ -24,19 +28,11 @@ CALLED_MASK = str.maketrans(DIGITS, "c" * len(DIGITS))
 ANCESTRAL_HEADER = ["chrom", "pos", "ancestral", "derived"]
 QC_KEYS = ("vcf_sites", "sites_with_sv_calls", "sites_with_unknown_calls",
            "low_call_sites", "multiallelic_sites", "unpolarized_sites")
-
-
-def tajima_d(pi_sum, theta_sum, segregating, n):
-    if n < 4 or not segregating:
-        return None
-    a1, _ = expected(n, 0)
-    a2 = math.fsum(1 / k**2 for k in range(1, n))
-    b1 = (n + 1) / (3 * (n - 1))
-    b2 = 2 * (n * n + n + 3) / (9 * n * (n - 1))
-    e1 = (b1 - 1 / a1) / a1
-    e2 = (b2 - (n + 2) / (n * a1) + a2 / a1**2) / (a1**2 + a2)
-    variance = e1 * segregating + e2 * segregating * (segregating - 1)
-    return (pi_sum - theta_sum) / math.sqrt(variance)
+WINDOW_STATS = ("analyzed_sites", "segregating_sites", "pi", "theta_w", "pi_minus_theta_w",
+                "tajima_d", "tajima_d_method", "mean_called")
+WINDOW_QC = QC_KEYS[:-1]
+WINDOW_COLUMNS = ("chrom", "start", "end") + WINDOW_STATS + WINDOW_QC
+MAX_TRACKED_PATTERNS = 100_000
 
 
 def open_text(path):
@@ -282,6 +278,7 @@ def vcf_samples(path):
 
 
 def read_vcf(path, *, deletion_block=False):
+    """Yield (chrom, pos), allele Counter, dot calls, N calls and the call mask per record."""
     signature = None
     previous = 0
     samples = 0
@@ -302,7 +299,7 @@ def read_vcf(path, *, deletion_block=False):
                 raise ValueError(f"{chrom}:{pos}: expected single-nucleotide alleles")
             try:
                 counts, deleted, unknown, mask = genotype_counts(
-                    fields[8], fields[9], alleles, samples, deletion_block)
+                    fields[8], fields[9], alleles, samples, True)
             except (IndexError, ValueError) as exc:
                 raise ValueError(f"{chrom}:{pos}: invalid haploid GT ({exc})") from exc
             position = int(pos)
@@ -316,95 +313,179 @@ def read_vcf(path, *, deletion_block=False):
                 previous = position
                 if len(counts) > 2:
                     raise ValueError(f"{chrom}:{pos}: expected biallelic or invariant sites")
-            yield (chrom, position), counts, deleted, unknown
+            yield (chrom, position), counts, deleted, unknown, mask
 
 
-def tally(path, states, *, deletion_block=False):
-    """Return additive per-file counts: coverage, variants, spectrum, qc, contigs."""
-    coverage = Counter()
-    variants = Counter()
-    spectrum = Counter()
-    qc = Counter(dict.fromkeys(QC_KEYS, 0))
-    contigs = set()
-    for key, counts, deleted, unknown in read_vcf(path, deletion_block=deletion_block):
-        contigs.add(key[0])
-        qc["vcf_sites"] += 1
-        qc["sites_with_sv_calls"] += bool(deleted)
-        qc["sites_with_unknown_calls"] += bool(unknown)
-        called = sum(counts.values())
-        if called < 2 or len(counts) > 2:
-            qc["low_call_sites" if called < 2 else "multiallelic_sites"] += 1
-            continue
-        coverage[called, deleted] += 1
-        minor = min(counts.values()) if len(counts) == 2 else 0
+class Counts:
+    """Tallies for one set of sites: a window, or a deletion block.
+
+    `patterns` counts analyzed sites by call mask ("c", "N" or "." per sample),
+    which is what the variance of Tajima's D needs. It becomes None once more
+    than MAX_TRACKED_PATTERNS distinct masks are seen, or if not tracked.
+    """
+
+    def __init__(self, *, track_patterns=True):
+        self.coverage = Counter()
+        self.variants = Counter()
+        self.qc = Counter(dict.fromkeys(QC_KEYS, 0))
+        self.patterns = Counter() if track_patterns else None
+
+    def add(self, called, minor, deleted, unknown, mask, skip):
+        self.qc["vcf_sites"] += 1
+        self.qc["sites_with_sv_calls"] += bool(deleted)
+        self.qc["sites_with_unknown_calls"] += bool(unknown)
+        if skip:
+            self.qc[skip] += 1
+            return
+        self.coverage[called, deleted] += 1
         if minor:
-            variants[called, minor] += 1
-        if states is None:
-            spectrum[called, minor] += 1
-            continue
-        polarization = states.get(key)
-        if polarization is None:
-            qc["unpolarized_sites"] += 1
-            continue
-        ancestral, derived = polarization
-        if counts.keys() - {ancestral, derived}:
-            raise ValueError(f"{key[0]}:{key[1]}: observed alleles disagree with polarization")
-        spectrum[called, counts[derived]] += 1
-    return coverage, variants, spectrum, qc, contigs
+            self.variants[called, minor] += 1
+        if self.patterns is not None:
+            self.patterns[mask] += 1
+            if len(self.patterns) > MAX_TRACKED_PATTERNS:
+                self.patterns = None
 
 
-def finalize(coverage, variants, qc, *, deletion_block=False):
+def classify(counts):
+    """Return (called, minor count, reason the site is skipped or None)."""
+    called = sum(counts.values())
+    if called < 2:
+        return called, 0, "low_call_sites"
+    if len(counts) > 2:
+        return called, 0, "multiallelic_sites"
+    return called, min(counts.values()) if len(counts) == 2 else 0, None
+
+
+def diversity_stats(counts):
+    """Per-base pi, theta_W, and Tajima's D for one window, or None if it is empty.
+
+    Sites in a window are taken to share one genealogy, so a window with a single
+    deletion is analyzed conditionally on that deletion at every site.
+    """
+    coverage, variants = counts.coverage, counts.variants
     sites = sum(coverage.values())
     if not sites:
-        raise ValueError("no invariant or biallelic sites with at least two calls")
+        return None
     segregating = sum(variants.values())
-    if deletion_block:
-        # The shared reader has verified that the same samples are called
-        # and the same carriers are absent throughout this one block.
-        ((called, deleted),) = coverage
-        minor_counts = {k: count for (_, k), count in variants.items()}
-        minor_counts[0] = sites - segregating
-        stats = block_statistics(called, deleted, minor_counts)
-        stats.update(mean_called=float(called), **qc)
-        return stats
     pi_sum = math.fsum(count * pairwise(n, k) for (n, k), count in variants.items())
     # Equation (16) renormalization, summed across site-specific null spectra.
     denominators = [(count, *expected(n, deleted)) for (n, deleted), count in coverage.items()]
     pi = pi_sum / math.fsum(count * pair for count, _, pair in denominators)
     theta = segregating / math.fsum(count * seg for count, seg, _ in denominators)
     mean_called = sum(n * count for (n, _), count in coverage.items()) / sites
-    if any(deleted for _, deleted in coverage):
-        d, method = None, "unavailable_sv_conditioned"
+    has_dots = any(deleted for _, deleted in coverage)
+    if counts.patterns is None:
+        d, method = None, "unavailable_too_many_missing_patterns"
+    elif has_dots:
+        window_pi, window_theta, d, method = single_deletion_window(
+            counts.patterns, pi_sum, segregating)
+        if window_pi is not None:
+            pi, theta = window_pi, window_theta
     else:
-        d = tajima_d(pi_sum, theta * sites, segregating, round(mean_called))
-        method = "mean_called_approximation" if len(coverage) > 1 else "classical"
+        # The contrast is L*(pi_hat - theta_W_hat) in Ferretti et al. (2012), eq. 6.
+        d, method = ferretti_tajima_d(pi_sum - theta * sites, segregating, counts.patterns)
     return dict(analyzed_sites=sites, segregating_sites=segregating, pi=pi, theta_w=theta,
                 pi_minus_theta_w=pi - theta, tajima_d=d, tajima_d_method=method,
-                mean_called=mean_called, **qc)
+                mean_called=mean_called)
 
 
-def summarize(path, states, *, deletion_block=False):
-    coverage, variants, spectrum, qc, _ = tally(path, states, deletion_block=deletion_block)
-    if states is not None:
-        states.finish()
-    return finalize(coverage, variants, qc, deletion_block=deletion_block), spectrum
+def window_row(key, size, counts):
+    chrom, index = key
+    row = dict(chrom=chrom, start=index * size + 1, end=(index + 1) * size)
+    stats = diversity_stats(counts) or dict(tajima_d_method="no_sites")
+    row.update({column: stats.get(column) for column in WINDOW_STATS})
+    row.update({column: counts.qc[column] for column in WINDOW_QC})
+    return row
+
+
+def unsorted_window_vcf(chrom, pos):
+    return ValueError(f"{chrom}:{pos}: --window requires VCFs sorted by contig and position")
+
+
+def tally(path, states, *, deletion_block=False, window=None):
+    """Return (block counts or None, spectrum, contigs in order, window rows) for one VCF."""
+    block = Counts(track_patterns=False) if deletion_block else None
+    unpolarized = 0
+    spectrum = Counter()
+    contigs = []
+    rows = []
+    current = win = last = None
+    for key, counts, deleted, unknown, mask in read_vcf(path, deletion_block=deletion_block):
+        chrom, pos = key
+        if not contigs or contigs[-1] != chrom:
+            if chrom in contigs and window:
+                raise unsorted_window_vcf(chrom, pos)
+            contigs.append(chrom)
+        called, minor, skip = classify(counts)
+        if window:
+            if last is not None and chrom == last[0] and pos <= last[1]:
+                raise unsorted_window_vcf(chrom, pos)
+            last = key
+            window_key = chrom, (pos - 1) // window
+            if window_key != current:
+                if win is not None:
+                    rows.append(window_row(current, window, win))
+                current, win = window_key, Counts()
+            win.add(called, minor, deleted, unknown, mask, skip)
+        if block is not None:
+            block.add(called, minor, deleted, unknown, mask, skip)
+        if skip:
+            continue
+        if states is None:
+            spectrum[called, minor] += 1
+            continue
+        polarization = states.get(key)
+        if polarization is None:
+            unpolarized += 1
+            continue
+        ancestral, derived = polarization
+        if counts.keys() - {ancestral, derived}:
+            raise ValueError(f"{key[0]}:{key[1]}: observed alleles disagree with polarization")
+        spectrum[called, counts[derived]] += 1
+    if win is not None:
+        rows.append(window_row(current, window, win))
+    return block, spectrum, list(dict.fromkeys(contigs)), rows, unpolarized
+
+
+def block_summary(block):
+    """Statistics for a VCF sliced to one deletion block."""
+    sites = sum(block.coverage.values())
+    if not sites:
+        raise ValueError("no invariant or biallelic sites with at least two calls")
+    # The reader has verified that the same samples are called and the same
+    # carriers are absent throughout this one block.
+    ((called, deleted),) = block.coverage
+    segregating = sum(block.variants.values())
+    minor_counts = {k: count for (_, k), count in block.variants.items()}
+    minor_counts[0] = sites - segregating
+    stats = block_statistics(called, deleted, minor_counts)
+    stats.update(mean_called=float(called), **{k: block.qc[k] for k in WINDOW_QC})
+    return stats
 
 
 def _tally_worker(task):
-    path, ancestral, deletion_block = task
+    index, path, ancestral, deletion_block, window = task
     states = IndexedAncestralStates(ancestral) if ancestral is not None else None
-    result = tally(path, states, deletion_block=deletion_block)
+    result = tally(path, states, deletion_block=deletion_block, window=window)
     if states is not None:
         states.finish()
-    return path, result
+    return index, path, result
 
 
-def summarize_files(paths, ancestral=None, *, jobs=1, deletion_block=False):
-    """Sum per-file counts over VCFs that cover disjoint contigs, optionally in parallel."""
+def summarize_files(paths, ancestral=None, *, jobs=1, deletion_block=False, window=None):
+    """Process VCFs that cover disjoint contigs, optionally in parallel.
+
+    Returns (summary, spectrum, window rows); rows follow the order of `paths`.
+    The summary holds run information (and the block statistics with
+    `deletion_block`); there are no statistics pooled across windows.
+    """
     if jobs < 1:
         raise ValueError("--jobs must be at least 1")
-    if deletion_block and len(paths) != 1:
-        raise ValueError("--deletion-block takes exactly one VCF")
+    if deletion_block:
+        if len(paths) != 1 or window:
+            raise ValueError("--deletion-block takes exactly one VCF and no --window")
+    elif window is None or window < 1:
+        raise ValueError("--window must be given and at least 1")
     if len({p.resolve() for p in paths}) != len(paths):
         raise ValueError("the same VCF was given more than once")
     samples = vcf_samples(paths[0])
@@ -417,27 +498,32 @@ def summarize_files(paths, ancestral=None, *, jobs=1, deletion_block=False):
         raise ValueError("--jobs with --ancestral needs a bgzip-compressed, tab-separated table "
                          "indexed with: tabix -s1 -b2 -e2 -S1 TABLE.gz")
     if parallel:
-        tasks = [(path, ancestral, deletion_block) for path in paths]
+        tasks = [(index, path, ancestral, deletion_block, window) for index, path in enumerate(paths)]
         with multiprocessing.get_context("fork").Pool(min(jobs, len(paths))) as pool:
             results = list(pool.imap_unordered(_tally_worker, tasks))
     else:
         states = open_ancestral(ancestral) if ancestral is not None else None
-        results = [(path, tally(path, states, deletion_block=deletion_block)) for path in paths]
+        results = [(index, path, tally(path, states, deletion_block=deletion_block, window=window))
+                   for index, path in enumerate(paths)]
         if states is not None:
             states.finish()
 
-    coverage, variants, spectrum, qc = Counter(), Counter(), Counter(), Counter()
+    spectrum = Counter()
+    rows = []
     owner = {}
-    for path, (cov, var, spec, counts, contigs) in sorted(results):
+    unpolarized = 0
+    block = None
+    for _, path, (block, spec, contigs, window_rows, unpolar) in sorted(results, key=lambda r: r[0]):
         for contig in contigs:
             if contig in owner:
                 raise ValueError(f"contig {contig} appears in both {owner[contig]} and {path}")
             owner[contig] = path
-        for total, part in zip((coverage, variants, spectrum, qc), (cov, var, spec, counts)):
-            total.update(part)
-    stats = finalize(coverage, variants, qc, deletion_block=deletion_block)
-    stats["vcf_files"] = len(paths)
-    return stats, spectrum
+        spectrum.update(spec)
+        rows.extend(window_rows)
+        unpolarized += unpolar
+    summary = block_summary(block) if deletion_block else {}
+    summary.update(vcf_files=len(paths), unpolarized_sites=unpolarized)
+    return summary, spectrum, rows
 
 
 def project(spectrum, target, folded):
@@ -469,13 +555,24 @@ def write_plot(path, bins, target, folded):
         figure.savefig(handle, format="png", dpi=150)
 
 
+def write_table(path, header, rows):
+    with path.open("x") as handle:
+        handle.write("\t".join(header) + "\n")
+        for row in rows:
+            handle.write("\t".join("NA" if value is None else str(value) for value in row) + "\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("vcf", type=Path, nargs="+",
                         help="One or more plain or gzip all-sites VCFs (for example, ARGprep's one file "
                              "per contig) with identical sample columns and no contig in two files. "
-                             "All samples are used, including REF. Results are pooled across files.")
+                             "All samples are used, including REF.")
     parser.add_argument("--out-prefix", required=True)
+    parser.add_argument("--window", type=int, metavar="BP",
+                        help="Required except with --deletion-block. Report every statistic in "
+                             "non-overlapping windows of this many bp (1-based, aligned to "
+                             "position 1) in PREFIX.windows.tsv. Requires sorted VCFs.")
     parser.add_argument("-n", type=int, help="SFS projection size (default: minimum eligible call count)")
     parser.add_argument("--jobs", type=int, default=1,
                         help="Process up to this many VCFs in parallel; request as many CPUs "
@@ -487,10 +584,13 @@ def main():
                              "indexed with tabix -s1 -b2 -e2 -S1. "
                              "Unlisted sites are excluded from the unfolded SFS.")
     parser.add_argument("--deletion-block", action="store_true",
-                        help="Calculate analytic Tajima's D for a VCF sliced to one known, "
-                             "completely linked deletion. Requires fixed carrier and N masks "
-                             f"and at most {MAX_HAPLOTYPES} haplotypes after excluding Ns.")
+                        help="Instead of windows, calculate statistics for one VCF sliced to a single "
+                             "known, completely linked deletion, written to PREFIX.stats.tsv. "
+                             "Requires fixed carrier and N masks and at most "
+                             f"{MAX_WINDOW_HAPLOTYPES} haplotypes after excluding Ns.")
     args = parser.parse_args()
+    if args.window is None and not args.deletion_block:
+        parser.error("--window is required (or use --deletion-block)")
     print('WARNING: this analysis assumes every GT "." is structural absence and applies a deletion model. '
           'ARGprep also encodes unknown bases, absent alignments, and quality masks as ".". '
           'An explicit "N" call is ordinary missingness.', file=sys.stderr)
@@ -498,13 +598,16 @@ def main():
         print("The deletion-block null assumes a single-origin neutral deletion, "
               "constant population size, and no recombination within the block.", file=sys.stderr)
     try:
-        stats_path, sfs_path, plot_path = [Path(args.out_prefix + suffix)
-                                          for suffix in (".stats.tsv", ".sfs.tsv", ".sfs.png")]
-        for path in (stats_path, sfs_path, plot_path):
+        paths = {suffix: Path(args.out_prefix + suffix) for suffix in
+                 (".windows.tsv", ".stats.tsv", ".sfs.tsv", ".sfs_info.tsv", ".sfs.png")}
+        main_output = ".stats.tsv" if args.deletion_block else ".windows.tsv"
+        outputs = [paths[s] for s in (main_output, ".sfs.tsv", ".sfs_info.tsv", ".sfs.png")]
+        for path in outputs:
             if path.exists() or path.is_symlink():
                 raise ValueError(f"output already exists: {path}")
-        stats, spectrum = summarize_files(args.vcf, args.ancestral, jobs=args.jobs,
-                                          deletion_block=args.deletion_block)
+        summary, spectrum, rows = summarize_files(args.vcf, args.ancestral, jobs=args.jobs,
+                                                  deletion_block=args.deletion_block,
+                                                  window=args.window)
         if not spectrum:
             raise ValueError("no sites eligible for the SFS")
         target = args.n if args.n is not None else min(n for n, _ in spectrum)
@@ -513,18 +616,19 @@ def main():
             raise ValueError("-n must be at least 2 and no larger than the maximum eligible called count")
         folded = args.ancestral is None
         bins = project(spectrum, target, folded)
-        stats.update(sfs_n=target, sfs_sites=used, sfs_sites_below_n=sum(spectrum.values()) - used,
-                     sfs_folded=str(folded).lower())
-        write_plot(plot_path, bins, target, folded)
-        with stats_path.open("x") as handle:
-            handle.write("metric\tvalue\n")
-            for key, value in stats.items():
-                handle.write(f'{key}\t{"NA" if value is None else value}\n')
-        with sfs_path.open("x") as handle:
-            label = "minor_allele_count" if folded else "derived_allele_count"
-            handle.write(f"{label}\texpected_sites\n")
-            for k, value in enumerate(bins):
-                handle.write(f"{k}\t{value:.15g}\n")
+        info = dict(sfs_n=target, sfs_sites=used, sfs_sites_below_n=sum(spectrum.values()) - used,
+                    sfs_folded=str(folded).lower(), unpolarized_sites=summary.pop("unpolarized_sites"),
+                    vcf_files=summary.pop("vcf_files"))
+        write_plot(paths[".sfs.png"], bins, target, folded)
+        label = "minor_allele_count" if folded else "derived_allele_count"
+        write_table(paths[".sfs.tsv"], (label, "expected_sites"),
+                    [(k, f"{value:.15g}") for k, value in enumerate(bins)])
+        write_table(paths[".sfs_info.tsv"], ("metric", "value"), info.items())
+        if args.deletion_block:
+            write_table(paths[".stats.tsv"], ("metric", "value"), summary.items())
+        else:
+            write_table(paths[".windows.tsv"], WINDOW_COLUMNS,
+                        [[row[c] for c in WINDOW_COLUMNS] for row in rows])
     except (OSError, ValueError, ArithmeticError) as exc:
         parser.error(str(exc))
 

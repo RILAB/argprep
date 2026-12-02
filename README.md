@@ -278,18 +278,22 @@ The pipeline still validates that retained sites plus the mask span each contig 
 ### Population-genetic statistics and the SFS
 
 Use [`scripts/popgen_stats.py`](scripts/popgen_stats.py) with a plain or
-gzip-compressed haploid all-sites VCF. The command writes `PREFIX.stats.tsv`,
-`PREFIX.sfs.tsv`, and `PREFIX.sfs.png`. All sample columns, including a synthetic
-`REF` when present, participate. Use the all-sites file so invariant sites
-contribute to the per-base denominators.
+gzip-compressed haploid all-sites VCF. `--window BP` is required: the command
+writes `PREFIX.windows.tsv` (sites, S, pi, theta_W, their difference, Tajima's D
+and its method, mean calls, and QC counts for each non-overlapping window),
+`PREFIX.sfs.tsv`, `PREFIX.sfs.png`, and `PREFIX.sfs_info.tsv` (projection size,
+sites used, folding, unpolarized sites, number of VCFs). There is no pooled
+genome-wide summary; average or otherwise combine the window rows as needed.
+All sample columns, including a synthetic `REF` when present, participate. Use
+the all-sites file so invariant sites contribute to the per-base denominators.
 
 ```bash
 python scripts/popgen_stats.py results/sites/combined.chr1.all_sites.vcf \
-  --out-prefix chr1 -n 20
-# Pool all contigs, processing up to 8 per-contig VCFs at once
+  --out-prefix chr1 -n 20 --window 10000
+# All contigs, processing up to 8 per-contig VCFs at once
 # (request 8 CPUs, e.g. srun -c 8 or #SBATCH --cpus-per-task=8).
 python scripts/popgen_stats.py results/sites/combined.*.all_sites.vcf \
-  --out-prefix genome -n 20 --jobs 8
+  --out-prefix genome -n 20 --jobs 8 --window 10000
 python scripts/popgen_stats.py deletion_block.all_sites.vcf \
   --out-prefix deletion_block --deletion-block -n 4
 ```
@@ -299,8 +303,9 @@ ARGprep also writes dots for unknown bases, alignment gaps or absence, and
 quality masks. An explicit `N` call is ordinary missingness. Use
 `--deletion-block` only after verifying that the input is sliced to one known,
 neutral, single-origin deletion with the same carriers and `N` mask throughout.
-The analytic mode supports at most 18 haplotypes after dropping the uniformly
-`N`-masked samples, including deletion carriers in that limit.
+It writes its statistics to `PREFIX.stats.tsv` instead of windows and supports
+at most 40 haplotypes after dropping the uniformly `N`-masked samples,
+including deletion carriers in that limit.
 
 Use `-n N` to project the SFS to `N` called haplotypes. If omitted, the smallest
 eligible call count is used. The SFS is folded by default. To unfold it, pass
@@ -311,9 +316,16 @@ the table must instead be tab-separated, bgzip-compressed, and indexed with
 `tabix -s1 -b2 -e2 -S1 states.tsv.gz`, so each worker reads only its own
 contigs. Projection and polarization affect only the SFS.
 
-Several VCFs may be given at once; their counts are pooled into one set of
-statistics and one SFS. They must have identical sample columns and must not
-share contigs. `--deletion-block` takes exactly one VCF.
+Several VCFs may be given at once; their windows are listed in input order and
+their sites are pooled into one SFS. They must have identical sample columns
+and must not share contigs. `--deletion-block` takes exactly one VCF.
+
+Tajima's D uses the exact variance of Ferretti et al. (2012) for missing (`N`)
+data, which reduces to classical D when every site has the same calls. In a
+window containing one deletion (one carrier set, no other `N`s, at most 40
+haplotypes), D, pi, and theta_W are computed conditionally on that deletion at
+every site of the window. Other windows with dots report D as `NA`, with the
+reason in `tajima_d_method`.
 
 See [population-genetic methods](docs/popgen_methods.md) for the derivation of
 deletion-conditioned Tajima's D, details of the other corrections, and references.
