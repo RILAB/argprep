@@ -6,37 +6,15 @@ import gzip
 import math
 import sys
 from collections import Counter
-from functools import lru_cache
 from pathlib import Path
+
+if __package__:
+    from .deletion_tajima_d import MAX_HAPLOTYPES, block_statistics, expected, pairwise
+else:
+    from deletion_tajima_d import MAX_HAPLOTYPES, block_statistics, expected, pairwise
 
 BASES = set("ACGT")
 NUCLEOTIDES = BASES | {"N"}
-
-
-def pairwise(n, k):
-    return 2 * k * (n - k) / (n * (n - 1))
-
-
-@lru_cache(maxsize=4096)
-def expected(called, deleted):
-    """Expected segregating sites and pairwise diversity per unit theta."""
-    if not deleted:
-        return math.fsum(1 / k for k in range(1, called)), 1.0
-    # Ramos-Onsins et al. (2026), eqs. 6 and 10. The deletion-count
-    # beta terms cancel when the strictly disjoint and enclosing terms are added.
-    total = called + deleted
-    tail = 1 / total
-    beta_next = None
-    spectrum = []
-    for k in range(total - 1, 0, -1):
-        tail += 1 / k
-        remaining = total - k
-        beta = 2 * (total * tail / (remaining + 1) - 1) / remaining
-        if k < called:
-            spectrum.append((k, 1 / k - deleted * (beta - beta_next) / 2))
-        beta_next = beta
-    return (math.fsum(value for _, value in spectrum),
-            math.fsum(value * pairwise(called, k) for k, value in spectrum))
 
 
 def tajima_d(pi_sum, theta_sum, segregating, n):
@@ -73,8 +51,10 @@ def read_ancestral(path):
     return states
 
 
-def read_vcf(path):
+def read_vcf(path, *, deletion_block=False):
     opener = gzip.open if path.suffix in {".gz", ".bgz"} else open
+    signature = None
+    previous = 0
     with opener(path, "rt") as handle:
         samples = 0
         for line in handle:
@@ -95,28 +75,43 @@ def read_vcf(path):
             try:
                 gt_index = fields[8].split(":").index("GT")
                 counts = Counter()
+                mask = [] if deletion_block else None
                 for sample in fields[9:]:
                     gt = sample.split(":")[gt_index]
                     if gt in {".", "N"}:
-                        counts[gt] += 1
+                        call = gt
                     elif gt.isascii() and gt.isdecimal():
-                        counts[alleles[int(gt)]] += 1
+                        call = alleles[int(gt)]
                     else:
                         raise ValueError("expected a haploid GT")
+                    counts[call] += 1
+                    if mask is not None:
+                        mask.append(call if call in {".", "N"} else "called")
             except (IndexError, ValueError) as exc:
                 raise ValueError(f"{chrom}:{pos}: invalid haploid GT") from exc
             deleted = counts.pop(".", 0)
             unknown = counts.pop("N", 0)
-            yield (chrom, int(pos)), counts, deleted, unknown
+            position = int(pos)
+            if mask is not None:
+                if signature is None:
+                    signature = chrom, mask
+                if signature != (chrom, mask):
+                    raise ValueError(f"{chrom}:{pos}: expected one contig and identical carrier and N masks")
+                if position <= previous:
+                    raise ValueError(f"{chrom}:{pos}: expected unique, increasing positions")
+                previous = position
+                if len(counts) > 2:
+                    raise ValueError(f"{chrom}:{pos}: expected biallelic or invariant sites")
+            yield (chrom, position), counts, deleted, unknown
 
 
-def summarize(path, states):
+def summarize(path, states, *, deletion_block=False):
     coverage = Counter()
     variants = Counter()
     spectrum = Counter()
     qc = Counter(dict(vcf_sites=0, sites_with_sv_calls=0, sites_with_unknown_calls=0,
                       low_call_sites=0, multiallelic_sites=0, unpolarized_sites=0))
-    for key, counts, deleted, unknown in read_vcf(path):
+    for key, counts, deleted, unknown in read_vcf(path, deletion_block=deletion_block):
         qc["vcf_sites"] += 1
         qc["sites_with_sv_calls"] += bool(deleted)
         qc["sites_with_unknown_calls"] += bool(unknown)
@@ -142,6 +137,15 @@ def summarize(path, states):
     if not sites:
         raise ValueError("no invariant or biallelic sites with at least two calls")
     segregating = sum(variants.values())
+    if deletion_block:
+        # The shared reader has verified that the same samples are called
+        # and the same carriers are absent throughout this one block.
+        ((called, deleted),) = coverage
+        minor_counts = {k: count for (_, k), count in variants.items()}
+        minor_counts[0] = sites - segregating
+        stats = block_statistics(called, deleted, minor_counts)
+        stats.update(mean_called=float(called), **qc)
+        return stats, spectrum
     pi_sum = math.fsum(count * pairwise(n, k) for (n, k), count in variants.items())
     # Equation (16) renormalization, summed across site-specific null spectra.
     denominators = [(count, *expected(n, deleted)) for (n, deleted), count in coverage.items()]
@@ -196,10 +200,17 @@ def main():
     parser.add_argument("--ancestral", type=Path,
                         help="Unfold with a table headed chrom pos ancestral derived (1-based POS). "
                              "Unlisted sites are excluded from the unfolded SFS.")
+    parser.add_argument("--deletion-block", action="store_true",
+                        help="Calculate analytic Tajima's D for a VCF sliced to one known, "
+                             "completely linked deletion. Requires fixed carrier and N masks "
+                             f"and at most {MAX_HAPLOTYPES} haplotypes after excluding Ns.")
     args = parser.parse_args()
     print('WARNING: this analysis assumes every GT "." is structural absence and applies a deletion model. '
           'ARGprep also encodes unknown bases, absent alignments, and quality masks as ".". '
           'An explicit "N" call is ordinary missingness.', file=sys.stderr)
+    if args.deletion_block:
+        print("The deletion-block null assumes a single-origin neutral deletion, "
+              "constant population size, and no recombination within the block.", file=sys.stderr)
     try:
         stats_path, sfs_path, plot_path = [Path(args.out_prefix + suffix)
                                           for suffix in (".stats.tsv", ".sfs.tsv", ".sfs.png")]
@@ -207,7 +218,7 @@ def main():
             if path.exists() or path.is_symlink():
                 raise ValueError(f"output already exists: {path}")
         states = read_ancestral(args.ancestral) if args.ancestral else None
-        stats, spectrum = summarize(args.vcf, states)
+        stats, spectrum = summarize(args.vcf, states, deletion_block=args.deletion_block)
         if not spectrum:
             raise ValueError("no sites eligible for the SFS")
         target = args.n if args.n is not None else min(n for n, _ in spectrum)
@@ -228,7 +239,7 @@ def main():
             handle.write(f"{label}\texpected_sites\n")
             for k, value in enumerate(bins):
                 handle.write(f"{k}\t{value:.15g}\n")
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, ArithmeticError) as exc:
         parser.error(str(exc))
 
 

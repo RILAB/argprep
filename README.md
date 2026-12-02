@@ -275,6 +275,37 @@ The `site_summary.tsv` contains one metric per row with columns `metric` and `va
 
 The pipeline still validates that retained sites plus the mask span each contig exactly, but that check is now internal and is no longer written as a separate `coverage.txt` file.
 
+### Population-genetic statistics and the SFS
+
+Use [`scripts/popgen_stats.py`](scripts/popgen_stats.py) with a plain or
+gzip-compressed haploid all-sites VCF. The command writes `PREFIX.stats.tsv`,
+`PREFIX.sfs.tsv`, and `PREFIX.sfs.png`. All sample columns, including a synthetic
+`REF` when present, participate. Use the all-sites file so invariant sites
+contribute to the per-base denominators.
+
+```bash
+python scripts/popgen_stats.py results/sites/combined.chr1.all_sites.vcf \
+  --out-prefix chr1 -n 20
+python scripts/popgen_stats.py deletion_block.all_sites.vcf \
+  --out-prefix deletion_block --deletion-block -n 4
+```
+
+The CLI warns that it interprets every dot genotype (`.`) as structural absence.
+ARGprep also writes dots for unknown bases, alignment gaps or absence, and
+quality masks. An explicit `N` call is ordinary missingness. Use
+`--deletion-block` only after verifying that the input is sliced to one known,
+neutral, single-origin deletion with the same carriers and `N` mask throughout.
+The analytic mode supports at most 18 haplotypes after dropping the uniformly
+`N`-masked samples, including deletion carriers in that limit.
+
+Use `-n N` to project the SFS to `N` called haplotypes. If omitted, the smallest
+eligible call count is used. The SFS is folded by default. To unfold it, pass
+`--ancestral states.tsv` with columns `chrom pos ancestral derived` and 1-based
+positions. Projection and polarization affect only the SFS.
+
+See [population-genetic methods](docs/popgen_methods.md) for the derivation of
+deletion-conditioned Tajima's D, details of the other corrections, and references.
+
 ### Preparing inputs for ARG inference
 
 The variant-only VCF (`sites/combined.<contig>.vcf`) is a standard VCF and can be fed to downstream ARG-inference tools directly or after a light conversion. ARGprep does not need to produce a genetic/recombination map — that is an independent biological input the inference tool takes separately (a scalar rate for ARGweaver, a `--map` file for Relate).

@@ -1,21 +1,36 @@
-#!/usr/bin/env python3
-"""Analytic Tajima's D for a single completely linked deletion block."""
+"""Analytic deletion-conditioned moments for the population-genetics CLI."""
 
-import argparse
-import gzip
 import math
-import sys
 from collections import Counter
-from functools import cache
-from pathlib import Path
-
-if __package__:
-    from .popgen_stats import BASES, expected, pairwise
-else:
-    from popgen_stats import BASES, expected, pairwise
-
+from functools import cache, lru_cache
 
 MAX_HAPLOTYPES = 18
+
+
+def pairwise(n, k):
+    return 2 * k * (n - k) / (n * (n - 1))
+
+
+@lru_cache(maxsize=4096)
+def expected(called, deleted):
+    """Expected segregating sites and pairwise diversity per unit theta."""
+    if not deleted:
+        return math.fsum(1 / k for k in range(1, called)), 1.0
+    # Ramos-Onsins et al. (2026), eqs. 6 and 10. The deletion-count beta
+    # terms cancel when the strictly disjoint and enclosing terms are added.
+    total = called + deleted
+    tail = 1 / total
+    beta_next = None
+    spectrum = []
+    for k in range(total - 1, 0, -1):
+        tail += 1 / k
+        remaining = total - k
+        beta = 2 * (total * tail / (remaining + 1) - 1) / remaining
+        if k < called:
+            spectrum.append((k, 1 / k - deleted * (beta - beta_next) / 2))
+        beta_next = beta
+    return (math.fsum(value for _, value in spectrum),
+            math.fsum(value * pairwise(called, k) for k, value in spectrum))
 
 
 def variance_coefficients(called, deleted):
@@ -90,58 +105,16 @@ def variance_coefficients(called, deleted):
 
 
 def read_block(path):
-    """Read a sorted all-sites VCF already sliced to a single deletion block."""
-    opener = gzip.open if path.suffix in {".gz", ".bgz"} else open
-    samples = None
-    signature = None
+    """Read minor counts from a sorted VCF sliced to a single deletion block."""
+    from .popgen_stats import read_vcf
+
     spectrum = Counter()
-    with opener(path, "rt") as handle:
-        for line in handle:
-            if line.startswith("##"):
-                continue
-            fields = line.rstrip("\r\n").split("\t")
-            if line.startswith("#CHROM\t"):
-                samples = fields[9:]
-                continue
-            if not samples or len(fields) != 9 + len(samples):
-                raise ValueError("expected VCF records with sample genotypes")
-            chrom, pos, _, ref, alt, _, filt, _, fmt, *genotypes = fields
-            if filt not in {"PASS", "."}:
-                continue
-            pos = int(pos)
-            alleles = [ref] + ([] if alt == "." else alt.split(","))
-            if any(base not in BASES | {"N"} for base in alleles):
-                raise ValueError(f"{chrom}:{pos}: expected single-nucleotide alleles")
-            try:
-                index = fmt.split(":").index("GT")
-                calls = []
-                for sample in genotypes:
-                    gt = sample.split(":")[index]
-                    if gt in {".", "N"}:
-                        calls.append(gt)
-                    elif gt.isascii() and gt.isdecimal():
-                        calls.append(alleles[int(gt)])
-                    else:
-                        raise ValueError("expected a haploid GT")
-            except (ValueError, IndexError) as exc:
-                raise ValueError(f"{chrom}:{pos}: invalid haploid GT") from exc
-            mask = tuple(gt if gt in {".", "N"} else "called" for gt in calls)
-            if signature is None:
-                signature = chrom, mask
-                previous = 0
-            if signature != (chrom, mask):
-                raise ValueError(f"{chrom}:{pos}: expected one contig and identical carrier and N masks")
-            if pos <= previous:
-                raise ValueError(f"{chrom}:{pos}: expected unique, increasing positions")
-            previous = pos
-            counts = Counter(gt for gt in calls if gt in BASES)
-            if len(counts) > 2:
-                raise ValueError(f"{chrom}:{pos}: expected biallelic or invariant sites")
-            spectrum[min(counts.values()) if len(counts) == 2 else 0] += 1
-    if signature is None:
+    for _, counts, deleted, _ in read_vcf(path, deletion_block=True):
+        called = sum(counts.values())
+        spectrum[min(counts.values()) if len(counts) == 2 else 0] += 1
+    if not spectrum:
         raise ValueError("no passing sites in input VCF")
-    _, mask = signature
-    return mask.count("called"), mask.count("."), spectrum
+    return called, deleted, spectrum
 
 
 def block_statistics(called, deleted, spectrum):
@@ -160,25 +133,3 @@ def block_statistics(called, deleted, spectrum):
                 tajima_d=(pi - theta) / math.sqrt(variance) if variance > 0 else None,
                 tajima_d_method="analytic_single_deletion",
                 contrast_null_sd=math.sqrt(variance) / sites)
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("vcf", type=Path,
-                        help="All-sites haploid VCF sliced to one deletion block. Includes REF when present.")
-    args = parser.parse_args()
-    print('WARNING: this analysis assumes "." calls are carriers of one neutral, single-origin '
-          'deletion. ARGprep also encodes other missing calls as ".". '
-          'The null assumes constant population size and no recombination within the block.',
-          file=sys.stderr)
-    try:
-        stats = block_statistics(*read_block(args.vcf))
-    except (ValueError, OSError, ArithmeticError) as exc:
-        parser.error(str(exc))
-    print("metric\tvalue")
-    for name, value in stats.items():
-        print(f'{name}\t{"NA" if value is None else value}')
-
-
-if __name__ == "__main__":
-    main()
