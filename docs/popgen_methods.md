@@ -75,10 +75,16 @@ See [Klassmann and Ferretti (2018)](https://doi.org/10.1016/j.tpb.2017.12.002).
 $N$ haplotypes by adding the hypergeometric probability of each projected
 allele count to its bin. The projection affects only the SFS. If `-n` is
 omitted, the smallest eligible call count is used. The SFS is folded by
-default. To unfold it, provide `--ancestral states.tsv` with the header
-`chrom pos ancestral derived` and 1-based VCF positions. Sites absent from
-that table are omitted from the unfolded spectrum, and `.` may be used in
-the derived column for invariant ancestral sites. The TSV includes
+default. To unfold it, provide `--ancestral states.tsv` (plain or gzip) with
+the header `chrom pos ancestral derived` and 1-based VCF positions. The table
+is streamed alongside the VCF rather than loaded into memory, so it must be
+sorted in the VCF's order: contigs in the same order, each contig's rows
+contiguous, and positions increasing. List only contigs present in the VCF;
+rows the merge cannot reach are reported as an error rather than ignored.
+If the table is bgzip-compressed and tabix-indexed, rows are instead fetched
+one contig at a time, which is required when VCFs are processed in parallel.
+Sites absent from the table are omitted from the unfolded spectrum, and `.`
+may be used in the derived column for invariant ancestral sites. The TSV includes
 monomorphic bins. The PNG displays only the polymorphic bins. Both show
 the projected observed spectrum. The SV correction applies to the diversity
 estimates. See [Gutenkunst et al. (2009)](https://doi.org/10.1371/journal.pgen.1000695)

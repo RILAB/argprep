@@ -4,8 +4,8 @@ import msprime
 import numpy as np
 import pytest
 
-from scripts.deletion_tajima_d import block_statistics, read_block, variance_coefficients
-from scripts.popgen_stats import expected, pairwise
+from scripts.deletion_tajima_d import block_statistics, variance_coefficients
+from scripts.popgen_stats import expected, pairwise, summarize
 
 
 @pytest.mark.parametrize("called,deleted", [(3, 1), (4, 2)])
@@ -55,15 +55,20 @@ def test_block_statistics_keeps_ref(tmp_path):
         "chr1\t1\t.\tA\tC\t.\tPASS\t.\tGT\t.\t1\t1\t0\n"
         "chr1\t2\t.\tA\t.\t.\tPASS\t.\tGT\t.\t0\t0\t0\n"
     )
-    called, deleted, spectrum = read_block(path)
-    assert (called, deleted, spectrum) == (3, 1, Counter({0: 1, 1: 1}))
+    stats, spectrum = summarize(path, None, deletion_block=True)
+    assert {k: stats[k] for k in ("called_haplotypes", "deletion_carriers",
+                                  "analyzed_sites", "segregating_sites")} == {
+        "called_haplotypes": 3, "deletion_carriers": 1,
+        "analyzed_sites": 2, "segregating_sites": 1}
+    assert spectrum == Counter({(3, 0): 1, (3, 1): 1})
     # At three surviving haplotypes, every polymorphism has the same
     # pairwise weight. The corrected contrast is identically zero.
-    assert block_statistics(called, deleted, spectrum)["tajima_d"] is None
+    assert stats["tajima_d"] is None
+    assert stats["tajima_d_method"] == "analytic_single_deletion"
 
     path.write_text(path.read_text() + "chr1\t3\t.\tA\t.\t.\tPASS\t.\tGT\t0\t.\t0\t0\n")
     with pytest.raises(ValueError, match="identical carrier and N masks"):
-        read_block(path)
+        summarize(path, None, deletion_block=True)
 
 
 def test_d_is_finite_for_informative_block():

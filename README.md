@@ -286,6 +286,10 @@ contribute to the per-base denominators.
 ```bash
 python scripts/popgen_stats.py results/sites/combined.chr1.all_sites.vcf \
   --out-prefix chr1 -n 20
+# Pool all contigs, processing up to 8 per-contig VCFs at once
+# (request 8 CPUs, e.g. srun -c 8 or #SBATCH --cpus-per-task=8).
+python scripts/popgen_stats.py results/sites/combined.*.all_sites.vcf \
+  --out-prefix genome -n 20 --jobs 8
 python scripts/popgen_stats.py deletion_block.all_sites.vcf \
   --out-prefix deletion_block --deletion-block -n 4
 ```
@@ -300,8 +304,16 @@ The analytic mode supports at most 18 haplotypes after dropping the uniformly
 
 Use `-n N` to project the SFS to `N` called haplotypes. If omitted, the smallest
 eligible call count is used. The SFS is folded by default. To unfold it, pass
-`--ancestral states.tsv` with columns `chrom pos ancestral derived` and 1-based
-positions. Projection and polarization affect only the SFS.
+`--ancestral states.tsv` (plain or gzip) with columns `chrom pos ancestral derived`
+and 1-based positions, sorted in the same contig and position order as the VCF
+(the table is streamed, not loaded into memory). With `--jobs` greater than 1,
+the table must instead be tab-separated, bgzip-compressed, and indexed with
+`tabix -s1 -b2 -e2 -S1 states.tsv.gz`, so each worker reads only its own
+contigs. Projection and polarization affect only the SFS.
+
+Several VCFs may be given at once; their counts are pooled into one set of
+statistics and one SFS. They must have identical sample columns and must not
+share contigs. `--deletion-block` takes exactly one VCF.
 
 See [population-genetic methods](docs/popgen_methods.md) for the derivation of
 deletion-conditioned Tajima's D, details of the other corrections, and references.

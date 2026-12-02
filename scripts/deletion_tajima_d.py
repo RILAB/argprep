@@ -104,19 +104,6 @@ def variance_coefficients(called, deleted):
     return a, b, g, h
 
 
-def read_block(path):
-    """Read minor counts from a sorted VCF sliced to a single deletion block."""
-    from .popgen_stats import read_vcf
-
-    spectrum = Counter()
-    for _, counts, deleted, _ in read_vcf(path, deletion_block=True):
-        called = sum(counts.values())
-        spectrum[min(counts.values()) if len(counts) == 2 else 0] += 1
-    if not spectrum:
-        raise ValueError("no passing sites in input VCF")
-    return called, deleted, spectrum
-
-
 def block_statistics(called, deleted, spectrum):
     a, b, g, h = variance_coefficients(called, deleted)
     _, pi_factor = expected(called, deleted)
