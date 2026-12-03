@@ -15,7 +15,7 @@ Usage:
         --contig <contig> --start <start> --end <end> \\
         --out window.fa
 
-See the "Auxiliary scripts" section of the README for the homology,
+See docs/maf_to_fasta.md for the homology,
 conflict, and masking caveats that come with a reference-anchored merge.
 """
 

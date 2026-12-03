@@ -11,6 +11,14 @@ carry forward to the v1.x series.
 
 ## Unreleased
 
+### Changed
+
+- The README is now a short introduction. Configuration, running, outputs,
+  ARG-inference inputs and each companion script have their own pages under
+  `docs/` (`configuration.md`, `running.md`, `outputs.md`, `arg_inference.md`,
+  `popgen_stats.md`, `window_to_fasta.md`, `maf_to_fasta.md`,
+  `simulate_msprime_indels.md`); `scripts/README.md` is an index.
+
 ### Fixed
 
 - `window_to_fasta.py` writes positions the workflow masked as `N` for every

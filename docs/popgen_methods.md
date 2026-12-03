@@ -1,7 +1,7 @@
 # Population-genetic methods
 
 These methods are implemented in [`scripts/popgen_stats.py`](../scripts/popgen_stats.py).
-See the [main README](../README.md#population-genetic-statistics-and-the-sfs-beta) for command examples and input requirements.
+See the [`popgen_stats.py` guide](popgen_stats.md) for command examples and input requirements.
 
 ## Missing calls: deletions and `N`
 

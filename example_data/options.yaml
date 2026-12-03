@@ -20,7 +20,7 @@ add_ref: false
 # quality_min: 0.9
 
 # Lightweight resources for this tiny bundled dataset. Production genomes need
-# estimates appropriate to their MAF sizes; see README.md.
+# estimates appropriate to their MAF sizes; see docs/configuration.md.
 maf_mem_mb: 4000
 maf_time: "00:30:00"
 
