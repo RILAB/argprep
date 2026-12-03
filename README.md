@@ -282,8 +282,11 @@ gzip-compressed haploid all-sites VCF. `--window BP` is required: the command
 writes `PREFIX.windows.tsv` (sites, S, pi, theta_W, their difference, Tajima's D
 and its method, mean calls, and QC counts for each non-overlapping window),
 `PREFIX.sfs.tsv`, `PREFIX.sfs.png`, and `PREFIX.sfs_info.tsv` (projection size,
-sites used, folding, unpolarized sites, number of VCFs). There is no pooled
-genome-wide summary; average or otherwise combine the window rows as needed.
+sites used, folding, unpolarized sites, number of VCFs). The CLI reports
+window-level statistics. Window averages summarize the windows. Pooled pi
+and theta_W require summing their numerators and corresponding denominators
+under a common correction. A pooled Tajima's D also requires a variance for
+the pooled contrast.
 All sample columns, including a synthetic `REF` when present, participate. Use
 the all-sites file so invariant sites contribute to the per-base denominators.
 

@@ -294,8 +294,8 @@ def test_window_rows_match_separate_single_windows(tmp_path):
         assert row["vcf_sites"] == len(records)
     assert rows[1]["tajima_d_method"] == "ferretti_2012"
     assert rows[2]["tajima_d_method"] == "no_segregating_sites"
-    # A dot plus an N that is not uniform across the window: not covered by the model.
-    assert rows[3]["tajima_d_method"] == "unavailable_sv_with_missing_n"
+    # A deletion plus an N that is not uniform across the window.
+    assert rows[3]["tajima_d_method"] == "analytic_deletion_window"
 
 
 def test_window_requires_sorted_vcf(tmp_path):

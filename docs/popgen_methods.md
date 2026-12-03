@@ -75,9 +75,11 @@ otherwise the window reports `unavailable_incompatible_deletions`. A dot mask
 records who lacks sequence at a site, not how many events caused it: a carrier
 set that is the union of other observed carrier sets (for example $A$, $B$ and
 $A\cup B$) may be where two deletions overlap rather than a third deletion, so
-such windows report `unavailable_ambiguous_deletions`. Given the
-tree, deletions arise independently with probability proportional to their
-branch lengths $F_k$, so conditioning on all of them weights each genealogy by
+such windows report `unavailable_ambiguous_deletions`. This check detects
+unions of observed carrier sets. Distinct deletion events with identical
+carriers are grouped as one inferred event, even if they occur in separate
+intervals. Given the tree, deletions arise independently with probability
+proportional to their branch lengths $F_k$, so conditioning on all of them weights each genealogy by
 $\prod_k F_k$: $E_{\rm del}[Y]=E[\prod_k F_k\,Y]/E[\prod_k F_k]$. This
 conditions *every* site in the window, not only the deleted ones. `N` calls are
 treated as missing independently of the genealogy, as in Ferretti et al.
@@ -118,11 +120,14 @@ nested, and disjoint deletions and for a deletion with `N`s.
 
 Samples that are `N` at every site of the window are dropped. Limits: at most
 40 haplotypes (`unavailable_too_many_haplotypes`), and at most 4 deletions,
-8 site types, 3 million coalescent states, and an estimated 2 GiB for the
-transition matrices and moment arrays (`unavailable_too_complex`). With
-`--jobs`, each worker can use up to that much. Scattered `N`s split samples into many cells and
-can exhaust the state budget quickly. Measured on one Farm core at 40
-haplotypes: one deletion takes 8–19 s and under 0.4 GB; two nested or disjoint
+8 site types, and 3 million coalescent states. The recursion also stops if
+the estimated memory for transition matrices and moment arrays exceeds 2 GiB.
+These complexity limits produce `unavailable_too_complex`. Total memory per
+worker can exceed the estimate because state enumeration and other objects
+also use memory. With `--jobs`, budget for the workers running concurrently.
+Scattered `N`s split samples into many cells and can exhaust the state budget
+quickly. Measured on one Farm core at 40 haplotypes, one deletion takes 8–19 s
+and under 0.4 GB. Two nested or disjoint
 deletions, or one deletion plus one sample with scattered `N`s, take about
 10–65 s and up to 1.3 GB; one deletion plus two samples with scattered `N`s
 exceeds the budget after about 140 s and 2.5 GB. A window structure that

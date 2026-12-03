@@ -14,11 +14,11 @@ from pathlib import Path
 
 if __package__:
     from .deletion_sfs import expected, pairwise
-    from .deletion_window import MAX_WINDOW_HAPLOTYPES, block_statistics, single_deletion_window
+    from .deletion_window import MAX_WINDOW_HAPLOTYPES, block_statistics, deletion_window
     from .ferretti_variance import tajima_d as ferretti_tajima_d
 else:
     from deletion_sfs import expected, pairwise
-    from deletion_window import MAX_WINDOW_HAPLOTYPES, block_statistics, single_deletion_window
+    from deletion_window import MAX_WINDOW_HAPLOTYPES, block_statistics, deletion_window
     from ferretti_variance import tajima_d as ferretti_tajima_d
 
 BASES = set("ACGT")
@@ -359,8 +359,8 @@ def classify(counts):
 def diversity_stats(counts):
     """Per-base pi, theta_W, and Tajima's D for one window, or None if it is empty.
 
-    Sites in a window are taken to share one genealogy, so a window with a single
-    deletion is analyzed conditionally on that deletion at every site.
+    Sites in a window are taken to share one genealogy, so a window with dots is
+    analyzed conditionally on its deletions at every site.
     """
     coverage, variants = counts.coverage, counts.variants
     sites = sum(coverage.values())
@@ -377,7 +377,7 @@ def diversity_stats(counts):
     if counts.patterns is None:
         d, method = None, "unavailable_too_many_missing_patterns"
     elif has_dots:
-        window_pi, window_theta, d, method = single_deletion_window(
+        window_pi, window_theta, d, method = deletion_window(
             counts.patterns, pi_sum, segregating)
         if window_pi is not None:
             pi, theta = window_pi, window_theta

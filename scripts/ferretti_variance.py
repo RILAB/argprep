@@ -237,13 +237,28 @@ def tajima_d(contrast, segregating, patterns):
     """
     if not segregating or not patterns:
         return None, "no_segregating_sites" if patterns else "no_sites"
-    sum_a, single, pair_total, covariance_total, sampled = variance_terms(patterns)
-    theta = segregating / sum_a
-    theta_squared = segregating * (segregating - 1) / (sum_a**2 + covariance_total)
-    variance = theta * single + theta_squared * pair_total
+    sizes = {mask.count("c") for mask in patterns}
+    # Var(U) vanishes exactly when every SNP weight p_n(i) - K is zero (for
+    # example, three calls at every site); D is then 0/0.
+    sites = sum(patterns.values())
+    k = sites / math.fsum(count * harmonic(mask.count("c")) for mask, count in patterns.items())
+    if all(abs(2 * i * (n - i) / (n * (n - 1)) - k) < 1e-12 for n in sizes for i in range(1, n)):
+        method = "classical" if len(patterns) == 1 else "ferretti_2012"
+        return None, method
     if len(patterns) == 1:
+        # Tajima (1989) constants; identical to the general formula below.
+        (n,) = sizes
+        a1 = harmonic(n)
+        a2 = math.fsum(1 / i**2 for i in range(1, n))
+        c1 = (n + 1) / (3 * (n - 1)) - 1 / a1
+        c2 = 2 * (n * n + n + 3) / (9 * n * (n - 1)) - (n + 2) / (a1 * n) + a2 / a1**2
+        variance = c1 / a1 * segregating + c2 / (a1**2 + a2) * segregating * (segregating - 1)
         method = "classical"
     else:
+        sum_a, single, pair_total, covariance_total, sampled = variance_terms(patterns)
+        theta = segregating / sum_a
+        theta_squared = segregating * (segregating - 1) / (sum_a**2 + covariance_total)
+        variance = theta * single + theta_squared * pair_total
         method = "ferretti_2012_sampled_pairs" if sampled else "ferretti_2012"
     if not variance > 0:
         return None, method

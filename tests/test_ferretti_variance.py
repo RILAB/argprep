@@ -114,3 +114,23 @@ def test_tajima_d_labels():
     d, method = fv.tajima_d(-0.5, 2, {"cccccc": 10})
     assert method == "classical" and d is not None
     assert fv.tajima_d(-0.5, 2, {"cccccc": 10, "ccccNN": 3})[1] == "ferretti_2012"
+
+
+@pytest.mark.parametrize("n,segregating", [(4, 3), (10, 7), (25, 12)])
+def test_classical_shortcut_matches_general_variance(n, segregating):
+    patterns = {"c" * n: 40}
+    contrast = 0.7
+    d, method = fv.tajima_d(contrast, segregating, patterns)
+    sum_a, single, pair_total, covariance_total, _ = fv.variance_terms(patterns)
+    theta = segregating / sum_a
+    theta_squared = segregating * (segregating - 1) / (sum_a**2 + covariance_total)
+    assert method == "classical"
+    assert d == pytest.approx(contrast / math.sqrt(theta * single + theta_squared * pair_total),
+                              rel=1e-9)
+
+
+@pytest.mark.parametrize("patterns", [{"ccc": 10}, {"cccN": 4, "cNcc": 3, "Nccc": 5}])
+def test_three_calls_everywhere_gives_undefined_d(patterns):
+    """Every SNP weight is zero, so D is 0/0 rather than a rounding artefact."""
+    d, _ = fv.tajima_d(1e-16, 3, patterns)
+    assert d is None
