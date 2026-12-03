@@ -20,8 +20,12 @@ there is no genome-wide pooled summary. The ordinary-missingness estimators foll
 deletion correction uses the conditional spectrum and renormalization in
 [Ramos-Onsins et al. (2026), equations 10 and 16](https://doi.org/10.64898/2026.02.26.708357).
 These per-site corrections are used for windows without dots and for dotted
-windows outside the single-deletion model; in a window with one deletion, both
-estimators use the window-level conditioning described below.
+windows the deletion model cannot handle; in other windows with dots, both
+estimators use the window-level conditioning described below. **Adjacent windows
+can therefore use different corrections even when both report numeric
+$\hat\pi$ and $\hat\theta_W$**: a dotted window whose D is `NA` (any
+`unavailable_*` method) reports the per-site estimates, not deletion-conditioned
+ones. Check `tajima_d_method` before comparing windows.
 
 ## Tajima's D with missing data
 
@@ -51,7 +55,9 @@ against simulated coalescent trees. $\theta$ is Watterson's estimate and
 $\theta^2=S(S-1)/((\sum_x a_{n_x})^2+\sum_{x,y}\sum_{i,j}{\rm Cov}/\theta^2)$
 (equation 16). As in equation 16, the pair sums include $x=y$; with no missing
 data, $D$ then equals Tajima's (1989) statistic exactly, and the method is
-reported as `classical`.
+reported as `classical` (computed from Tajima's closed-form constants). When
+every SNP weight is zero, as with exactly three calls at every site, D is
+`NA`.
 
 The pair sum runs over distinct called-sample patterns. With more than 2,000
 patterns in one set of sites it is estimated from 200,000 random site pairs, as
@@ -59,21 +65,32 @@ suggested in the paper's Discussion, and the method is reported as
 `ferretti_2012_sampled_pairs`. If more than 100,000 patterns occur in one
 window, its D is `NA` (`unavailable_too_many_missing_patterns`).
 
-## Tajima's D in a window with one deletion
+## Tajima's D in a window with deletions
 
-Within a window, all sites are taken to share one genealogy. If every dotted
-site in the window has the same carrier set, that deletion conditions the tree
-for *every* site in the window, not only the deleted ones: each genealogy is
-weighted by $F$, the length of the branch subtending exactly the carriers, as
-in the deletion-block analysis. For each site type $t$ (inside the deletion,
-where the $d$ carriers are dots and $n_t=M-d$ haplotypes are called; or outside,
-where all $M$ are called), let $G_t$ and $P_t$ be the branch lengths weighted by
-1 and by $p_{n_t}(i)$ over branches with $0<i<n_t$ called descendants, and let
-$g_t=E_{\rm del}[G_t]/2$ and $q_t=E_{\rm del}[P_t]/2$. With $G=\sum_x g_x$ and
-$Q=\sum_x q_x$, the window reports $\hat\theta_W=S/G$ and $\hat\pi=P/Q$, so
-both are unbiased under the conditioned model. **In such windows, outside sites
-therefore use deletion-conditioned expectations too, unlike the per-site
-corrections above.** The contrast is $U=L(\hat\pi-\hat\theta_W)$, with SNP weights
+Within a window, all sites are taken to share one genealogy. Each distinct set
+of dot carriers in the window is taken to be one neutral, single-origin
+deletion, which arose on the branch subtending exactly its carriers. The
+carrier sets must therefore be nested or disjoint, as clades of one tree are;
+otherwise the window reports `unavailable_incompatible_deletions`. A dot mask
+records who lacks sequence at a site, not how many events caused it: a carrier
+set that is the union of other observed carrier sets (for example $A$, $B$ and
+$A\cup B$) may be where two deletions overlap rather than a third deletion, so
+such windows report `unavailable_ambiguous_deletions`. Given the
+tree, deletions arise independently with probability proportional to their
+branch lengths $F_k$, so conditioning on all of them weights each genealogy by
+$\prod_k F_k$: $E_{\rm del}[Y]=E[\prod_k F_k\,Y]/E[\prod_k F_k]$. This
+conditions *every* site in the window, not only the deleted ones. `N` calls are
+treated as missing independently of the genealogy, as in Ferretti et al.
+
+Sites fall into types $t$ by their set of called haplotypes ($n_t$ of them; a
+site inside a deletion has its carriers uncalled, and `N`s are uncalled too).
+Let $G_t$ and $P_t$ be the branch lengths weighted by 1 and by $p_{n_t}(i)$ over
+branches with $0<i<n_t$ called descendants, and let $g_t=E_{\rm del}[G_t]/2$
+and $q_t=E_{\rm del}[P_t]/2$. With $G=\sum_x g_x$ and $Q=\sum_x q_x$, the window
+reports $\hat\theta_W=S/G$ and $\hat\pi=P/Q$, so both are unbiased under the
+conditioned model. **In such windows, sites outside every deletion therefore
+use deletion-conditioned expectations too, unlike the per-site corrections
+above.** The contrast is $U=L(\hat\pi-\hat\theta_W)$, with SNP weights
 $w_x(i)=L(p_{n_x}(i)/Q-1/G)$, and by the law of total variance
 
 $$
@@ -82,18 +99,35 @@ $$
 $$
 
 with $\theta^2$ estimated from $E_{\rm del}[S(S-1)]=\tfrac{\theta^2}{4}E_{\rm del}[(\sum_x G_x)^2]$
-(pair sums include $x=y$, as above). The moments come from the same kind of
-exact recursion as the deletion block, extended to six rewards and their cross
-moments. Histories in which a lineage holds some but not all carriers together
-with non-carriers have $F=0$ and are pruned. This makes the recursion fast up to
-about 30 haplotypes. At 40 haplotypes it takes about 40–90 s and under 2 GB per
-distinct (haplotypes, carriers) pair, and the results are cached. Windows with
-more than 40 haplotypes report `unavailable_too_many_haplotypes`.
+(pair sums include $x=y$, as above). With no deletions this is exactly the
+Ferretti et al. variance, which the tests check.
 
-Samples that are `N` at every site of the window are dropped. A window with a
-deletion and any other `N` reports `unavailable_sv_with_missing_n`, and one
-with dots on more than one carrier set reports `unavailable_multiple_deletions`.
-A window lying entirely inside the deletion is the deletion-block case below.
+The moments come from an exact recursion over coalescent states. Samples with
+the same deletion memberships and the same called site types form a cell, and
+each lineage records how many haplotypes it holds from every cell. At a state
+with $m$ lineages, the exponential waiting time $T$ has $E[T^j]=j!/\binom{m}{2}^j$;
+the code expands $\prod_{k\in S}(F_k'+f_kT)\,(X'+xT)(X'+xT)^{\mathsf T}$ for every
+subset $S$ of deletions, where primes denote lengths from later states and
+$f_k=1$ while the carriers of deletion $k$ form exactly one lineage. Histories
+in which a lineage holds some but not all carriers of a deletion together with
+non-carriers have $F_k=0$ and are pruned. States are enumerated level by level,
+and moments are accumulated from the root back with sparse transition matrices,
+so only two levels of moments are held in memory. Results are cached by window
+structure. Tests check the moments against coalescent simulations for one,
+nested, and disjoint deletions and for a deletion with `N`s.
+
+Samples that are `N` at every site of the window are dropped. Limits: at most
+40 haplotypes (`unavailable_too_many_haplotypes`), and at most 4 deletions,
+8 site types, 3 million coalescent states, and an estimated 2 GiB for the
+transition matrices and moment arrays (`unavailable_too_complex`). With
+`--jobs`, each worker can use up to that much. Scattered `N`s split samples into many cells and
+can exhaust the state budget quickly. Measured on one Farm core at 40
+haplotypes: one deletion takes 8–19 s and under 0.4 GB; two nested or disjoint
+deletions, or one deletion plus one sample with scattered `N`s, take about
+10–65 s and up to 1.3 GB; one deletion plus two samples with scattered `N`s
+exceeds the budget after about 140 s and 2.5 GB. A window structure that
+exceeds the budget is also cached, so it is paid once per distinct structure.
+A window lying entirely inside one deletion is the deletion-block case below.
 
 ## Windows
 

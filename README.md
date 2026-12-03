@@ -322,10 +322,14 @@ and must not share contigs. `--deletion-block` takes exactly one VCF.
 
 Tajima's D uses the exact variance of Ferretti et al. (2012) for missing (`N`)
 data, which reduces to classical D when every site has the same calls. In a
-window containing one deletion (one carrier set, no other `N`s, at most 40
-haplotypes), D, pi, and theta_W are computed conditionally on that deletion at
-every site of the window. Other windows with dots report D as `NA`, with the
-reason in `tajima_d_method`.
+window with dots, each distinct carrier set is taken to be one deletion, and D,
+pi, and theta_W are computed conditionally on all of them at every site of the
+window, with `N`s as ordinary missing data. Carrier sets must be nested or
+disjoint, no carrier set may be the union of others (it could be two
+overlapping deletions), and the window must have at most 40 haplotypes, 4
+deletions, and 8 distinct called-sample patterns; otherwise D is `NA`, with the
+reason in `tajima_d_method`, and pi and theta_W fall back to per-site
+corrections that are not conditioned on the window's deletions.
 
 See [population-genetic methods](docs/popgen_methods.md) for the derivation of
 deletion-conditioned Tajima's D, details of the other corrections, and references.
