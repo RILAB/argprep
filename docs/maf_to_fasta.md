@@ -4,8 +4,7 @@
 
 [maf_to_fasta.py](../scripts/maf_to_fasta.py) builds a **gapped multiple alignment**
 for a window by going back to the MAFs, so indels survive: a deletion becomes a gap
-column and an insertion adds columns that every other sample pads with gaps. This is the
-thing `window_to_fasta.py` deliberately is not. It reads the per-contig MAF chunks the
+column and an insertion adds columns that every other sample pads with gaps. It reads the per-contig MAF chunks the
 workflow already writes under `results/maf_by_contig/`, so it does not need the
 `all_sites.vcf`:
 
@@ -54,5 +53,4 @@ worth stating outright.
 Characters mean: `A`/`C`/`G`/`T` a called base; `-` a gap, meaning either a deletion in
 that sample or padding beside another sample's insertion; `N` no information — the sample
 never aligned there, the MAF base was ambiguous, it fell below `--quality-min`, blocks
-conflicted, or `--mask-bed` masked the position. Unlike `window_to_fasta.py`, which shows
-deletions as `-` only at retained sites, `N` here never stands for a deletion.
+conflicted, or `--mask-bed` masked the position. `N` never stands for a deletion.

@@ -2,9 +2,7 @@
 """Build a gapped multiple-alignment FASTA for one reference window by merging
 the per-sample pairwise MAFs transitively through the reference.
 
-Unlike ``window_to_fasta.py`` -- which reconstructs a reference-anchored
-substitution view from the all-sites VCF, so every row is exactly the window
-length -- this reads the MAFs directly and keeps indels: a deletion in a sample
+It reads the MAFs directly and keeps indels: a deletion in a sample
 becomes a gap column, and an insertion adds columns that every other sample
 pads with gaps.
 

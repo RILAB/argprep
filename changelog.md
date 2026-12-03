@@ -16,17 +16,15 @@ carry forward to the v1.x series.
 - The README is now a short introduction. Configuration, running, outputs,
   ARG-inference inputs and each companion script have their own pages under
   `docs/` (`configuration.md`, `running.md`, `outputs.md`, `arg_inference.md`,
-  `popgen_stats.md`, `window_to_fasta.md`, `maf_to_fasta.md`,
-  `simulate_msprime_indels.md`); `scripts/README.md` is an index.
+  `popgen_stats.md`, `maf_to_fasta.md`, `simulate_msprime_indels.md`);
+  `scripts/README.md` is an index.
 
-### Fixed
+### Removed
 
-- `window_to_fasta.py` writes positions the workflow masked as `N` for every
-  sample. It used to start from the reference and blank only each sample's
-  missing intervals, so a masked site showed the reference base for called
-  samples, even ones carrying another allele. Its FASTAs now give the same
-  `popgen_stats.py` results as the all-sites VCF. `--bed-dir` and
-  `--bed-prefix` are no longer needed and are ignored.
+- `scripts/window_to_fasta.py`, its tests and its guide. Its FASTA was the
+  all-sites VCF for one window in another format, and `popgen_stats.py` reads
+  the VCF directly. For an indel-aware alignment of a window, use
+  `maf_to_fasta.py`.
 
 ## v1.13
 

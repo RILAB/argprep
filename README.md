@@ -96,7 +96,6 @@ Standalone tools, not run by the workflow ([index](scripts/README.md)):
 | Script | Purpose | Guide |
 |---|---|---|
 | `popgen_stats.py` | Windowed diversity, Tajima's $D$ and SFS (beta) | [docs/popgen_stats.md](docs/popgen_stats.md) |
-| `window_to_fasta.py` | Reference-anchored FASTA for a window, from the all-sites VCF | [docs/window_to_fasta.md](docs/window_to_fasta.md) |
 | `maf_to_fasta.py` | Gapped multiple alignment for a window, from the MAFs | [docs/maf_to_fasta.md](docs/maf_to_fasta.md) |
 | `simulate_msprime_indels.py` | Simulated test data with SNPs and indels | [docs/simulate_msprime_indels.md](docs/simulate_msprime_indels.md) |
 

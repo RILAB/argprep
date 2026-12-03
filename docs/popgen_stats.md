@@ -23,7 +23,7 @@ python scripts/popgen_stats.py results/sites/combined.*.all_sites.vcf \
   --out-prefix genome -n 20 --jobs 8 --window 10000
 python scripts/popgen_stats.py deletion_block.all_sites.vcf \
   --out-prefix deletion_block --deletion-block -n 4
-# An aligned FASTA, e.g. from window_to_fasta.py or maf_to_fasta.py
+# An aligned FASTA, e.g. from maf_to_fasta.py
 python scripts/popgen_stats.py window.fa --fasta --out-prefix window --window 1000
 ```
 
@@ -36,11 +36,7 @@ anything else (`N`, `?`, IUPAC codes) is ordinary missingness. In a
 `maf_to_fasta.py` alignment, `-` also pads the samples that lack another
 sample's insertion; that absence is treated as a deletion too. `--ancestral` and
 `--unaligned-as-missing` do not apply, so the SFS is folded. FASTA and VCF
-inputs give identical results for the same calls. A `window_to_fasta.py` FASTA
-writes masked positions as `N` for every sample, so it gives the same statistics
-and SFS as the all-sites VCF it was built from (checked on the bundled example);
-only the QC counts `vcf_sites`, `sites_with_unknown_calls` and `low_call_sites`
-also count the masked columns. With `maf_to_fasta.py`, pass `--mask-bed` so masked positions are `N` for
+inputs give identical results for the same calls. With `maf_to_fasta.py`, pass `--mask-bed` so masked positions are `N` for
 every sample and drop out (not checked against the VCF).
 
 Missing calls are classified with the VCF `MC` field. By default, alignment
