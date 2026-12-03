@@ -277,7 +277,7 @@ The pipeline still validates that retained sites plus the mask span each contig 
 
 ### Population-genetic statistics and the SFS (beta)
 
-> **Beta (v1.13):** the statistical methods, output columns, and method labels may change after review and user feedback. This is separate from the FASTA-based [`popstats.py`](scripts/README.md#popstatspy) helper.
+> **Beta (v1.13):** the statistical methods, output columns, and method labels may change after review and user feedback.
 
 Use [`scripts/popgen_stats.py`](scripts/popgen_stats.py) with a plain or
 gzip-compressed haploid all-sites VCF. `--window BP` is required: the command
@@ -387,4 +387,4 @@ pytest -q
 
 ## Helper scripts
 
-Standalone utilities that are not part of the Snakemake workflow are documented in [scripts/README.md](scripts/README.md): `popstats.py`, `window_to_fasta.py`, `maf_to_fasta.py` and `simulate_msprime_indels.py`.
+Standalone utilities that are not part of the Snakemake workflow are documented in [scripts/README.md](scripts/README.md): `window_to_fasta.py`, `maf_to_fasta.py` and `simulate_msprime_indels.py`.

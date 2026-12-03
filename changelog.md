@@ -51,14 +51,19 @@ carry forward to the v1.x series.
   - Outputs: `PREFIX.windows.tsv`, `PREFIX.sfs.tsv`, `PREFIX.sfs_info.tsv`,
     `PREFIX.sfs.png` (or `PREFIX.stats.tsv` with `--deletion-block`). There is
     no genome-wide pooled summary.
-  - It works from the VCFs; the FASTA-based `popstats.py` helper is unchanged.
 
 ### Changed
 
 - `window_to_fasta.py` reads `GT` by its `FORMAT` position and writes alignment
   gaps (`.:G`) at retained sites as `-`; other missing calls remain `N`.
-  `popstats.py` treats `-` as missing, so its results on this output are
-  unchanged.
+
+### Removed
+
+- `scripts/popstats.py` (added in v1.12) and its tests. `popgen_stats.py`
+  replaces it: it uses the exact Ferretti et al. (2012) variance where
+  `popstats.py` averaged Tajima's constants over sites, and it models
+  deletions. FASTA input is not yet supported by `popgen_stats.py`; it is
+  tracked as an issue.
 
 ### Fixed
 
