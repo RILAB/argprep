@@ -17,9 +17,9 @@ def test_block_statistics_keeps_ref(tmp_path):
     stats, spectrum, rows = summarize_files([path], deletion_block=True)
     assert rows == []
     assert {k: stats[k] for k in ("called_haplotypes", "deletion_carriers",
-                                  "analyzed_sites", "segregating_sites", "vcf_files")} == {
+                                  "analyzed_sites", "segregating_sites", "input_files")} == {
         "called_haplotypes": 3, "deletion_carriers": 1,
-        "analyzed_sites": 2, "segregating_sites": 1, "vcf_files": 1}
+        "analyzed_sites": 2, "segregating_sites": 1, "input_files": 1}
     assert spectrum == Counter({(3, 0): 1, (3, 1): 1})
     # At three surviving haplotypes, every polymorphism has the same pairwise
     # weight, so pi equals theta_W and the contrast vanishes.

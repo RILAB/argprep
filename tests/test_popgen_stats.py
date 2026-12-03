@@ -203,7 +203,7 @@ def test_cli_writes_outputs_and_refuses_to_overwrite(tmp_path):
     info = dict(line.split("\t") for line in
                 (tmp_path / "out.sfs_info.tsv").read_text().splitlines()[1:])
     assert (info["sfs_n"], info["sfs_sites"], info["sfs_folded"]) == ("2", "4", "false")
-    assert (info["unpolarized_sites"], info["vcf_files"]) == ("1", "1")
+    assert (info["unpolarized_sites"], info["input_files"]) == ("1", "1")
     assert not (tmp_path / "out.stats.tsv").exists()
     sfs = [line.split("\t") for line in (tmp_path / "out.sfs.tsv").read_text().splitlines()]
     assert sfs[0] == ["derived_allele_count", "expected_sites"]
@@ -260,11 +260,11 @@ def test_multiple_files_match_single_file_result(tmp_path):
     whole.write_text(vcf_text("abc", POLARIZED_VCF))
     paths = split_by_contig(tmp_path, POLARIZED_VCF)
     expected_summary, expected_spectrum, expected_rows = summarize_files([whole], window=2)
-    assert expected_summary == {"vcf_files": 1, "unpolarized_sites": 0}
+    assert expected_summary == {"input_files": 1, "unpolarized_sites": 0}
     for jobs in (1, 2):
         summary, spectrum, rows = summarize_files(paths, jobs=jobs, window=2)
         assert spectrum == expected_spectrum
-        assert summary == {"vcf_files": 2, "unpolarized_sites": 0}
+        assert summary == {"input_files": 2, "unpolarized_sites": 0}
         assert rows == expected_rows
 
 
@@ -295,9 +295,9 @@ def test_multiple_file_errors(tmp_path):
         summarize_files(paths)
     with pytest.raises(ValueError, match="more than once"):
         summarize_files([paths[0], paths[0]], window=WHOLE)
-    with pytest.raises(ValueError, match="exactly one VCF"):
+    with pytest.raises(ValueError, match="exactly one input file"):
         summarize_files(paths, deletion_block=True)
-    with pytest.raises(ValueError, match="exactly one VCF"):
+    with pytest.raises(ValueError, match="exactly one input file"):
         summarize_files(paths[:1], deletion_block=True, window=WHOLE)
     clash = tmp_path / "clash.vcf"
     clash.write_text(vcf_text("abc", POLARIZED_VCF[:1]))
@@ -305,7 +305,7 @@ def test_multiple_file_errors(tmp_path):
         summarize_files(paths + [clash], jobs=2, window=WHOLE)
     other = tmp_path / "other.vcf"
     other.write_text(vcf_text("abd", [("chr3", 1, "A", ".", "PASS", "000")]))
-    with pytest.raises(ValueError, match="sample columns differ"):
+    with pytest.raises(ValueError, match="sample names differ"):
         summarize_files(paths + [other], window=WHOLE)
 
 

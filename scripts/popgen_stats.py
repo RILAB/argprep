@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Estimate diversity in windows and plot the SFS from haploid all-sites VCFs."""
+"""Estimate diversity in windows and plot the SFS from haploid all-sites VCFs or aligned FASTAs."""
 
 import argparse
 import gzip
@@ -11,6 +11,8 @@ import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
+
+import numpy as np
 
 if __package__:
     from .deletion_sfs import expected, pairwise
@@ -302,10 +304,110 @@ def vcf_samples(path):
     raise ValueError(f"{path}: missing #CHROM header line")
 
 
-def read_vcf(path, *, deletion_block=False, unaligned_as_missing=False):
-    """Yield (chrom, pos), allele Counter, dot calls, N calls and the call mask per record."""
+def check_deletion_block(records):
+    """Pass records through, checking they form one deletion block."""
     signature = None
     previous = 0
+    for record in records:
+        (chrom, position), counts, _, _, mask = record
+        if signature is None:
+            signature = chrom, mask
+        if signature != (chrom, mask):
+            raise ValueError(f"{chrom}:{position}: expected one contig and identical carrier and N masks")
+        if position <= previous:
+            raise ValueError(f"{chrom}:{position}: expected unique, increasing positions")
+        previous = position
+        if len(counts) > 2:
+            raise ValueError(f"{chrom}:{position}: expected biallelic or invariant sites")
+        yield record
+
+
+FASTA_SUFFIXES = {".fa", ".fasta", ".fna", ".fas", ".aln"}
+# FASTA characters: A/C/G/T are calls, "-" is a dot (structural absence), and
+# anything else (N, ?, IUPAC codes) is ordinary missingness.
+FASTA_MASK = bytes(ord("c") if chr(b) in BASES else ord(".") if chr(b) == "-" else ord("N")
+                   for b in range(256))
+
+
+def fasta_contig(path):
+    """Contig name for a FASTA: the file name without compression and FASTA suffixes."""
+    name = path.name
+    for suffixes in ({".gz", ".bgz"}, FASTA_SUFFIXES):
+        stem, dot, suffix = name.rpartition(".")
+        if dot and "." + suffix.lower() in suffixes:
+            name = stem
+    return name
+
+
+def read_fasta_alignment(path):
+    """Return (sample names, uint8 array of shape (samples, columns)), uppercased."""
+    names, chunks = [], []
+    with open_text(path) as handle:
+        for line in handle:
+            line = line.strip()
+            if not line:
+                continue
+            if line.startswith(">"):
+                names.append(line[1:].split(maxsplit=1)[0] if line[1:].strip() else "")
+                chunks.append([])
+            elif not names:
+                raise ValueError(f"{path}: sequence data before the first FASTA header")
+            else:
+                chunks[-1].append(line)
+    if not names:
+        raise ValueError(f"{path}: no FASTA records")
+    if "" in names or len(set(names)) != len(names):
+        raise ValueError(f"{path}: FASTA sample names must be non-empty and unique")
+    sequences = ["".join(chunk).upper() for chunk in chunks]
+    if len({len(seq) for seq in sequences}) != 1:
+        raise ValueError(f"{path}: aligned FASTA sequences must all have the same length")
+    try:
+        data = np.frombuffer("".join(sequences).encode("ascii"), dtype=np.uint8)
+    except UnicodeEncodeError as exc:
+        raise ValueError(f"{path}: FASTA sequences must be ASCII") from exc
+    return names, data.reshape(len(names), len(sequences[0]))
+
+
+def fasta_samples(path):
+    """Sample names of an aligned FASTA, in file order."""
+    names = []
+    with open_text(path) as handle:
+        for line in handle:
+            if line.startswith(">"):
+                names.append(line[1:].split(maxsplit=1)[0] if line[1:].strip() else "")
+    if not names:
+        raise ValueError(f"{path}: no FASTA records")
+    return names
+
+
+def read_fasta(path):
+    """Yield the same per-site records as `read_vcf`, one per alignment column.
+
+    Positions are 1-based column numbers; the contig is named after the file.
+    """
+    _, data = read_fasta_alignment(path)
+    chrom = fasta_contig(path)
+    samples = data.shape[0]
+    columns = np.ascontiguousarray(data.T)
+    masks = np.ascontiguousarray(np.frombuffer(FASTA_MASK, dtype=np.uint8)[data].T)
+    for index in range(columns.shape[0]):
+        column = columns[index].tobytes().decode("ascii")
+        mask = masks[index].tobytes().decode("ascii")
+        counts = Counter()
+        for base in "ACGT":
+            copies = column.count(base)
+            if copies:
+                counts[base] = copies
+        deleted = mask.count(".")
+        unknown = samples - deleted - sum(counts.values())
+        yield (chrom, index + 1), counts, deleted, unknown, mask
+
+
+def read_vcf(path, *, deletion_block=False, unaligned_as_missing=False):
+    """Yield (chrom, pos), allele Counter, dot calls, N calls and the call mask per record."""
+    if deletion_block:
+        yield from check_deletion_block(read_vcf(path, unaligned_as_missing=unaligned_as_missing))
+        return
     samples = 0
     with open_text(path) as handle:
         for line in handle:
@@ -328,18 +430,7 @@ def read_vcf(path, *, deletion_block=False, unaligned_as_missing=False):
                     unaligned_as_missing=unaligned_as_missing)
             except (IndexError, ValueError) as exc:
                 raise ValueError(f"{chrom}:{pos}: invalid haploid GT ({exc})") from exc
-            position = int(pos)
-            if deletion_block:
-                if signature is None:
-                    signature = chrom, mask
-                if signature != (chrom, mask):
-                    raise ValueError(f"{chrom}:{pos}: expected one contig and identical carrier and N masks")
-                if position <= previous:
-                    raise ValueError(f"{chrom}:{pos}: expected unique, increasing positions")
-                previous = position
-                if len(counts) > 2:
-                    raise ValueError(f"{chrom}:{pos}: expected biallelic or invariant sites")
-            yield (chrom, position), counts, deleted, unknown, mask
+            yield (chrom, int(pos)), counts, deleted, unknown, mask
 
 
 class Counts:
@@ -428,17 +519,23 @@ def unsorted_window_vcf(chrom, pos):
     return ValueError(f"{chrom}:{pos}: --window requires VCFs sorted by contig and position")
 
 
-def tally(path, states, *, deletion_block=False, window=None, unaligned_as_missing=False):
-    """Return (block counts or None, spectrum, contigs in order, window rows) for one VCF."""
+def tally(path, states, *, deletion_block=False, window=None, unaligned_as_missing=False,
+          fasta=False):
+    """Return (block counts or None, spectrum, contigs in order, window rows) for one input."""
     block = Counts(track_patterns=False) if deletion_block else None
     unpolarized = 0
     spectrum = Counter()
     contigs = []
     rows = []
     current = win = last = None
-    for key, counts, deleted, unknown, mask in read_vcf(
-        path, deletion_block=deletion_block, unaligned_as_missing=unaligned_as_missing,
-    ):
+    if fasta:
+        records = read_fasta(path)
+        if deletion_block:
+            records = check_deletion_block(records)
+    else:
+        records = read_vcf(path, deletion_block=deletion_block,
+                           unaligned_as_missing=unaligned_as_missing)
+    for key, counts, deleted, unknown, mask in records:
         chrom, pos = key
         if not contigs or contigs[-1] != chrom:
             if chrom in contigs and window:
@@ -492,18 +589,18 @@ def block_summary(block):
 
 
 def _tally_worker(task):
-    index, path, ancestral, deletion_block, window, unaligned_as_missing = task
+    index, path, ancestral, deletion_block, window, unaligned_as_missing, fasta = task
     states = IndexedAncestralStates(ancestral) if ancestral is not None else None
     result = tally(path, states, deletion_block=deletion_block, window=window,
-                   unaligned_as_missing=unaligned_as_missing)
+                   unaligned_as_missing=unaligned_as_missing, fasta=fasta)
     if states is not None:
         states.finish()
     return index, path, result
 
 
 def summarize_files(paths, ancestral=None, *, jobs=1, deletion_block=False, window=None,
-                    unaligned_as_missing=False):
-    """Process VCFs that cover disjoint contigs, optionally in parallel.
+                    unaligned_as_missing=False, fasta=False):
+    """Process VCFs (or aligned FASTAs) that cover disjoint contigs, optionally in parallel.
 
     Returns (summary, spectrum, window rows); rows follow the order of `paths`.
     The summary holds run information (and the block statistics with
@@ -513,29 +610,34 @@ def summarize_files(paths, ancestral=None, *, jobs=1, deletion_block=False, wind
         raise ValueError("--jobs must be at least 1")
     if deletion_block:
         if len(paths) != 1 or window:
-            raise ValueError("--deletion-block takes exactly one VCF and no --window")
+            raise ValueError("--deletion-block takes exactly one input file and no --window")
     elif window is None or window < 1:
         raise ValueError("--window must be given and at least 1")
+    if fasta and ancestral is not None:
+        raise ValueError("--ancestral is not supported with --fasta")
+    if fasta and unaligned_as_missing:
+        raise ValueError("--unaligned-as-missing does not apply to --fasta; '-' is always a deletion")
     if len({p.resolve() for p in paths}) != len(paths):
-        raise ValueError("the same VCF was given more than once")
-    samples = vcf_samples(paths[0])
+        raise ValueError("the same input file was given more than once")
+    read_samples = fasta_samples if fasta else vcf_samples
+    samples = read_samples(paths[0])
     for path in paths[1:]:
-        if vcf_samples(path) != samples:
-            raise ValueError(f"{path}: sample columns differ from {paths[0]}")
+        if read_samples(path) != samples:
+            raise ValueError(f"{path}: sample names differ from {paths[0]}")
 
     parallel = jobs > 1 and len(paths) > 1
     if parallel and ancestral is not None and not has_tabix_index(ancestral):
         raise ValueError("--jobs with --ancestral needs a bgzip-compressed, tab-separated table "
                          "indexed with: tabix -s1 -b2 -e2 -S1 TABLE.gz")
     if parallel:
-        tasks = [(index, path, ancestral, deletion_block, window, unaligned_as_missing)
+        tasks = [(index, path, ancestral, deletion_block, window, unaligned_as_missing, fasta)
                  for index, path in enumerate(paths)]
         with multiprocessing.get_context("fork").Pool(min(jobs, len(paths))) as pool:
             results = list(pool.imap_unordered(_tally_worker, tasks))
     else:
         states = open_ancestral(ancestral) if ancestral is not None else None
         results = [(index, path, tally(path, states, deletion_block=deletion_block, window=window,
-                                       unaligned_as_missing=unaligned_as_missing))
+                                       unaligned_as_missing=unaligned_as_missing, fasta=fasta))
                    for index, path in enumerate(paths)]
         if states is not None:
             states.finish()
@@ -554,7 +656,7 @@ def summarize_files(paths, ancestral=None, *, jobs=1, deletion_block=False, wind
         rows.extend(window_rows)
         unpolarized += unpolar
     summary = block_summary(block) if deletion_block else {}
-    summary.update(vcf_files=len(paths), unpolarized_sites=unpolarized)
+    summary.update(input_files=len(paths), unpolarized_sites=unpolarized)
     return summary, spectrum, rows
 
 
@@ -596,10 +698,15 @@ def write_table(path, header, rows):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("vcf", type=Path, nargs="+",
+    parser.add_argument("inputs", type=Path, nargs="+", metavar="INPUT",
                         help="One or more plain or gzip all-sites VCFs (for example, ARGprep's one file "
-                             "per contig) with identical sample columns and no contig in two files. "
-                             "All samples are used, including REF.")
+                             "per contig) with identical sample columns and no contig in two files, "
+                             "or aligned FASTAs with --fasta. All samples are used, including REF.")
+    parser.add_argument("--fasta", action="store_true",
+                        help="Inputs are aligned FASTAs (plain or gzip), one contig per file, named "
+                             "after the file. Each column is a site and --window counts columns. "
+                             "A/C/G/T are calls, '-' is a deletion, anything else (N, ?, IUPAC) is "
+                             "ordinary missingness. Sample names must match across files.")
     parser.add_argument("--out-prefix", required=True)
     parser.add_argument("--window", type=int, metavar="BP",
                         help="Required except with --deletion-block. Report every statistic in "
@@ -627,7 +734,10 @@ def main():
     args = parser.parse_args()
     if args.window is None and not args.deletion_block:
         parser.error("--window is required (or use --deletion-block)")
-    if args.unaligned_as_missing:
+    if args.fasta:
+        print('In FASTA input, "-" enters the deletion model; N, ? and IUPAC codes are ordinary '
+              'missingness.', file=sys.stderr)
+    elif args.unaligned_as_missing:
         print("Only annotated alignment gaps enter the deletion model. Unaligned calls and "
               "unannotated dots are ordinary missingness.", file=sys.stderr)
     else:
@@ -646,10 +756,11 @@ def main():
         for path in outputs:
             if path.exists() or path.is_symlink():
                 raise ValueError(f"output already exists: {path}")
-        summary, spectrum, rows = summarize_files(args.vcf, args.ancestral, jobs=args.jobs,
+        summary, spectrum, rows = summarize_files(args.inputs, args.ancestral, jobs=args.jobs,
                                                   deletion_block=args.deletion_block,
                                                   window=args.window,
-                                                  unaligned_as_missing=args.unaligned_as_missing)
+                                                  unaligned_as_missing=args.unaligned_as_missing,
+                                                  fasta=args.fasta)
         if not spectrum:
             raise ValueError("no sites eligible for the SFS")
         target = args.n if args.n is not None else min(n for n, _ in spectrum)
@@ -660,7 +771,7 @@ def main():
         bins = project(spectrum, target, folded)
         info = dict(sfs_n=target, sfs_sites=used, sfs_sites_below_n=sum(spectrum.values()) - used,
                     sfs_folded=str(folded).lower(), unpolarized_sites=summary.pop("unpolarized_sites"),
-                    vcf_files=summary.pop("vcf_files"))
+                    input_files=summary.pop("input_files"))
         write_plot(paths[".sfs.png"], bins, target, folded)
         label = "minor_allele_count" if folded else "derived_allele_count"
         write_table(paths[".sfs.tsv"], (label, "expected_sites"),

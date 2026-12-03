@@ -13,7 +13,8 @@ covers, and `.:N` for an unknown or quality-masked base. Records with no
 missing call keep `FORMAT=GT`. By default `.:G`, `.:U`, and dots without `MC`
 (VCFs written before the field existed) are dots, and `.:N` and a literal `N`
 genotype are `N`. With `--unaligned-as-missing`, only `.:G` is a dot, and
-`.:U` and dots without `MC` become `N`. Below, "dots" and "carriers" refer to
+`.:U` and dots without `MC` become `N`. With `--fasta`, `-` is a dot and any
+character other than `A/C/G/T` is `N`. Below, "dots" and "carriers" refer to
 calls classified as dots.
 
 The flag changes the statistical treatment of retained calls. The upstream

@@ -280,11 +280,11 @@ The pipeline still validates that retained sites plus the mask span each contig 
 > **Beta (v1.13):** the statistical methods, output columns, and method labels may change after review and user feedback.
 
 Use [`scripts/popgen_stats.py`](scripts/popgen_stats.py) with a plain or
-gzip-compressed haploid all-sites VCF. `--window BP` is required: the command
+gzip-compressed haploid all-sites VCF, or with an aligned FASTA (`--fasta`, below). `--window BP` is required: the command
 writes `PREFIX.windows.tsv` (sites, $S$, $\hat\pi$, $\hat\theta_W$, $\hat\pi-\hat\theta_W$, Tajima's $D$
 and its method, mean calls, and QC counts for each non-overlapping window),
 `PREFIX.sfs.tsv`, `PREFIX.sfs.png`, and `PREFIX.sfs_info.tsv` (projection size,
-sites used, folding, unpolarized sites, number of VCFs). The CLI reports
+sites used, folding, unpolarized sites, number of input files). The CLI reports
 window-level statistics. Window averages summarize the windows. Pooled $\hat\pi$
 and $\hat\theta_W$ require summing their numerators and corresponding denominators
 under a common correction. A pooled Tajima's $D$ also requires a variance for
@@ -301,7 +301,27 @@ python scripts/popgen_stats.py results/sites/combined.*.all_sites.vcf \
   --out-prefix genome -n 20 --jobs 8 --window 10000
 python scripts/popgen_stats.py deletion_block.all_sites.vcf \
   --out-prefix deletion_block --deletion-block -n 4
+# An aligned FASTA, e.g. from window_to_fasta.py or maf_to_fasta.py
+python scripts/popgen_stats.py window.fa --fasta --out-prefix window --window 1000
 ```
+
+With `--fasta`, each input is an aligned FASTA (plain or gzip; every sequence
+the same length) holding one contig, named after the file (`chr1.fa.gz` is
+`chr1`). Every sequence is a sample, and names must match across files. Each
+alignment column is a site, so `--window` counts columns. `A/C/G/T` (either
+case) are calls, `-` is structural absence and enters the deletion model, and
+anything else (`N`, `?`, IUPAC codes) is ordinary missingness. In a
+`maf_to_fasta.py` alignment, `-` also pads the samples that lack another
+sample's insertion; that absence is treated as a deletion too. `--ancestral` and
+`--unaligned-as-missing` do not apply, so the SFS is folded. FASTA and VCF
+inputs give identical results for the same calls. For ARGprep output, prefer
+the all-sites VCF: `window_to_fasta.py` FASTAs also contain the positions ARGprep
+masked (shown as the reference base or `N`), so they add sites the VCF
+excludes. On the bundled example, 10 kb windows had the same segregating sites
+but 5–45% more analyzed sites, which lowers $\hat\pi$ and $\hat\theta_W$
+and changes $D$. FASTA input is meant for alignments that are not ARGprep site
+VCFs. With `maf_to_fasta.py`, pass `--mask-bed` so masked positions are `N` for
+every sample and drop out (not checked against the VCF).
 
 Missing calls are classified with the VCF `MC` field. By default, alignment
 gaps (`.:G`), unaligned positions (`.:U`), and dots without `MC` (VCFs written

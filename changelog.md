@@ -34,7 +34,7 @@ carry forward to the v1.x series.
 
 - `scripts/popgen_stats.py` (**beta**): $S$, $\hat\pi$, $\hat\theta_W$ and
   Tajima's $D$ in non-overlapping windows (`--window`, required), plus a
-  projected SFS, from the all-sites VCFs. Methods are in
+  projected SFS, from the all-sites VCFs or from aligned FASTAs (`--fasta`). Methods are in
   [docs/popgen_methods.md](docs/popgen_methods.md); the methods, output columns,
   and method labels may change after review and feedback.
   - Tajima's $D$ uses the exact variance of Ferretti et al. (2012) for missing
@@ -46,7 +46,10 @@ carry forward to the v1.x series.
   - Missing calls use the new `MC` field: `.:N` is ordinary missingness; `.:G`,
     `.:U`, and dots in older VCFs are deletions, and `--unaligned-as-missing`
     keeps only `.:G`.
-  - `--jobs` processes per-contig VCFs in parallel; `--ancestral` unfolds the
+  - `--fasta` reads aligned FASTAs (one contig per file; each column a site;
+    `-` a deletion, `N`/`?`/IUPAC missing), such as `window_to_fasta.py` or
+    `maf_to_fasta.py` output, and gives the same results as the equivalent VCF.
+  - `--jobs` processes per-contig inputs in parallel; `--ancestral` unfolds the
     SFS from a streamed or tabix-indexed table.
   - Outputs: `PREFIX.windows.tsv`, `PREFIX.sfs.tsv`, `PREFIX.sfs_info.tsv`,
     `PREFIX.sfs.png` (or `PREFIX.stats.tsv` with `--deletion-block`). There is
@@ -62,8 +65,10 @@ carry forward to the v1.x series.
 - `scripts/popstats.py` (added in v1.12) and its tests. `popgen_stats.py`
   replaces it: it uses the exact Ferretti et al. (2012) variance where
   `popstats.py` averaged Tajima's constants over sites, and it models
-  deletions. FASTA input is not yet supported by `popgen_stats.py`; it is
-  tracked as an issue.
+  deletions. Use `popgen_stats.py --fasta` for aligned FASTAs
+  ([#50](https://github.com/RILAB/argprep/issues/50)); `popstats.py`'s
+  overlapping windows (`--overlap`) and `--min-seqs` filter are not carried
+  over.
 
 ### Fixed
 

@@ -8,8 +8,8 @@ pipeline's deliverables. Run them by hand against a completed run's outputs.
 - [maf_to_fasta.py](#maf_to_fastapy) — gapped multiple alignment for a window, from the MAFs
 - [simulate_msprime_indels.py](#simulate_msprime_indelspy) — msprime test-data simulator
 
-Windowed diversity statistics, Tajima's D and the SFS from the all-sites VCFs come from
-`popgen_stats.py`, described in the main [README](../README.md#population-genetic-statistics-and-the-sfs-beta).
+Windowed diversity statistics, Tajima's D and the SFS from the all-sites VCFs, or from the
+FASTAs these helpers write (`--fasta`), come from `popgen_stats.py`, described in the main [README](../README.md#population-genetic-statistics-and-the-sfs-beta).
 The workflow's own scripts (`split_maf_by_contig.py`, `maf_to_sites.py`, `summary_report.py`, the MAF-QC scripts and `common.py`) are described in the main [README](../README.md).
 
 ## `window_to_fasta.py`
