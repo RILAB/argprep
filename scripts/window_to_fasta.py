@@ -50,7 +50,20 @@ def parse_vcf(vcf: Path, contig: str, start: int, end: int):
             if pos < start or pos > end:
                 continue
             ref, alts = parts[3], parts[4].split(",")
-            gts = parts[9:]
+            # FORMAT is GT, or GT:MC when a call is missing (MC gives its cause:
+            # G alignment gap, U unaligned, N unknown or masked). A gap becomes
+            # "-"; any other missing call stays ".".
+            tags = parts[8].split(":")
+            gt_index = tags.index("GT")
+            mc_index = tags.index("MC") if "MC" in tags else None
+            gts = []
+            for field in parts[9:]:
+                values = field.split(":")
+                gt = values[gt_index]
+                if (gt == "." and mc_index is not None and mc_index < len(values)
+                        and values[mc_index] == "G"):
+                    gt = "-"
+                gts.append(gt)
             records.append((pos, ref, alts, gts))
     return samples, records
 
@@ -91,10 +104,21 @@ def main() -> None:
 
     out_seqs: dict[str, bytearray] = {s: bytearray(ref_seq, "ascii") for s in samples}
 
+    # Missing intervals first, so that VCF records (including "-" for alignment
+    # gaps at retained sites) take precedence over the N they would otherwise get.
+    for s in samples:
+        bed = args.bed_dir / f"{args.bed_prefix}.{args.contig}.{s}.missing.bed"
+        if not bed.exists():
+            sys.exit(f"missing BED not found: {bed}")
+        apply_missing_bed(bed, out_seqs[s], args.contig, args.start, args.end)
+
     for pos, ref, alts, gts in records:
         idx = pos - args.start
         alleles = [ref] + alts
         for s, gt in zip(samples, gts):
+            if gt == "-":
+                out_seqs[s][idx] = ord("-")
+                continue
             if gt == ".":
                 out_seqs[s][idx] = ord("N")
                 continue
@@ -109,12 +133,6 @@ def main() -> None:
             allele = alleles[ai]
             # all-sites VCF emits single-base alleles (indels are masked)
             out_seqs[s][idx] = ord(allele[0].upper())
-
-    for s in samples:
-        bed = args.bed_dir / f"{args.bed_prefix}.{args.contig}.{s}.missing.bed"
-        if not bed.exists():
-            sys.exit(f"missing BED not found: {bed}")
-        apply_missing_bed(bed, out_seqs[s], args.contig, args.start, args.end)
 
     with open(args.out, "w") as fh:
         fh.write(f">{args.ref_name} {args.contig}:{args.start}-{args.end}\n")

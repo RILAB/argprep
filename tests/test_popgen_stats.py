@@ -45,6 +45,53 @@ def test_projection():
     assert project({(4, 3): 1, (2, 1): 1}, 3, False) == [0, 0, 0.75, 0.25]
 
 
+@pytest.mark.parametrize("strict,deleted,unknown,mask", [
+    (False, 3, 1, "c..N."),
+    (True, 1, 3, "c.NNN"),
+])
+def test_vcf_missing_call_causes(strict, deleted, unknown, mask):
+    assert genotype_counts(
+        "GT:MC", "0\t.:G\t.:U\t.:N\t.", ["A"], 5, True,
+        unaligned_as_missing=strict,
+    ) == (Counter(A=1), deleted, unknown, mask)
+    assert genotype_counts(
+        "GT", "0\t.\tN", ["A"], 3, True, unaligned_as_missing=strict,
+    ) == (Counter(A=1), int(not strict), 1 + int(strict), "cNN" if strict else "c.N")
+
+
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("alleles,calls", [
+    (["A", "C"], ["0", "1", ".:G", ".:U", ".:N", ".", "N", "1"]),
+    (["A"], [".:G", ".:G", "0", ".:N", "0", "0", "0", "0"]),
+    (["N", "A"], ["0", "1", ".:U", ".:G", "1", "1", "0", "."]),
+])
+def test_fast_missing_cause_path_matches_general_parser(strict, alleles, calls):
+    fast = genotype_counts("GT:MC", "\t".join(calls), alleles, len(calls), True,
+                           unaligned_as_missing=strict)
+    general = genotype_counts("GT:MC:DP", "\t".join(f"{c}:5" if ":" in c else f"{c}::5"
+                                                     for c in calls),
+                              alleles, len(calls), True, unaligned_as_missing=strict)
+    assert fast == general
+
+
+def test_invalid_missing_cause_is_reported():
+    with pytest.raises(ValueError, match="invalid missing-call cause"):
+        genotype_counts("GT:MC", "0\t.:X", ["A"], 2, True)
+
+
+def test_unaligned_as_missing_changes_window_model(tmp_path):
+    path = tmp_path / "unaligned.vcf"
+    path.write_text(vcf_text("abcde", [
+        ("chr1", 1, "A", "C", "PASS", ("0", "0", "1", "1", ".:U")),
+        ("chr1", 2, "A", ".", "PASS", "00000"),
+    ]).replace("\tGT\t0\t0\t1\t1\t.:U", "\tGT:MC\t0\t0\t1\t1\t.:U"))
+    _, default_sfs, (default,) = summarize_files([path], window=WHOLE)
+    _, strict_sfs, (strict,) = summarize_files([path], window=WHOLE, unaligned_as_missing=True)
+    assert default_sfs == strict_sfs
+    assert default["tajima_d_method"] == "analytic_deletion_window"
+    assert strict["tajima_d_method"] == "ferretti_2012"
+
+
 def test_missing_data_estimates_match_hand_calculation(tmp_path):
     path = tmp_path / "missing.vcf"
     path.write_text(vcf_text("abcd", [

@@ -3,6 +3,23 @@
 These methods are implemented in [`scripts/popgen_stats.py`](../scripts/popgen_stats.py).
 See the [main README](../README.md#population-genetic-statistics-and-the-sfs) for command examples and input requirements.
 
+## Missing calls: deletions and `N`
+
+Every missing call is either a *dot* (structural absence, which enters the
+deletion model) or an `N` (ordinary missingness, independent of the genealogy).
+ARGprep writes a missing call as `GT=.` with its cause in the `MC` field:
+`.:G` for a gap inside an alignment block, `.:U` for a position no alignment
+covers, and `.:N` for an unknown or quality-masked base. Records with no
+missing call keep `FORMAT=GT`. By default `.:G`, `.:U`, and dots without `MC`
+(VCFs written before the field existed) are dots, and `.:N` and a literal `N`
+genotype are `N`. With `--unaligned-as-missing`, only `.:G` is a dot, and
+`.:U` and dots without `MC` become `N`. Below, "dots" and "carriers" refer to
+calls classified as dots.
+
+The flag changes the statistical treatment of retained calls. The upstream
+site filters and the observed SFS are the same in both modes. To distinguish
+the causes of missing calls in older VCFs, regenerate them from the MAFs.
+
 ## Diversity corrections
 
 At each analyzed position $x$, let $n_x$ be the
@@ -23,13 +40,13 @@ These per-site corrections are used for windows without dots and for dotted
 windows the deletion model cannot handle; in other windows with dots, both
 estimators use the window-level conditioning described below. **Adjacent windows
 can therefore use different corrections even when both report numeric
-$\hat\pi$ and $\hat\theta_W$**: a dotted window whose D is `NA` (any
+$\hat\pi$ and $\hat\theta_W$**: a dotted window whose $D$ is `NA` (any
 `unavailable_*` method) reports the per-site estimates, not deletion-conditioned
 ones. Check `tajima_d_method` before comparing windows.
 
-## Tajima's D with missing data
+## Tajima's $D$ with missing data
 
-For sites without dots, Tajima's D uses the exact variance of
+For sites without dots, Tajima's $D$ uses the exact variance of
 [Ferretti et al. (2012)](https://doi.org/10.1534/genetics.112.139949) under the
 standard neutral model without recombination, with missingness taken as given.
 Write $p_n(i)=2i(n-i)/(n(n-1))$, $a_n=\sum_{j=1}^{n-1}1/j$, and
@@ -56,16 +73,22 @@ $\theta^2=S(S-1)/((\sum_x a_{n_x})^2+\sum_{x,y}\sum_{i,j}{\rm Cov}/\theta^2)$
 (equation 16). As in equation 16, the pair sums include $x=y$; with no missing
 data, $D$ then equals Tajima's (1989) statistic exactly, and the method is
 reported as `classical` (computed from Tajima's closed-form constants). When
-every SNP weight is zero, as with exactly three calls at every site, D is
+every SNP weight is zero, as with exactly three calls at every site, $D$ is
 `NA`.
 
 The pair sum runs over distinct called-sample patterns. With more than 2,000
 patterns in one set of sites it is estimated from 200,000 random site pairs, as
 suggested in the paper's Discussion, and the method is reported as
 `ferretti_2012_sampled_pairs`. If more than 100,000 patterns occur in one
-window, its D is `NA` (`unavailable_too_many_missing_patterns`).
+window, its $D$ is `NA` (`unavailable_too_many_missing_patterns`).
 
-## Tajima's D in a window with deletions
+## Tajima's $D$ in a window with deletions
+
+For one fully linked deletion, the expected spectrum inside the deleted
+interval follows equation 10 of
+[Ramos-Onsins et al. (2026), *Bias in diversity estimators and neutrality tests induced by neutral polymorphic structural variants*](https://doi.org/10.64898/2026.02.26.708357).
+ARGprep extends this conditioning across the window and derives the null
+variance of the corrected contrast below.
 
 Within a window, all sites are taken to share one genealogy. Each distinct set
 of dot carriers in the window is taken to be one neutral, single-origin
@@ -137,14 +160,14 @@ A window lying entirely inside one deletion is the deletion-block case below.
 ## Windows
 
 `--window BP` reports every per-site statistic (sites, $S$, $\hat\pi$,
-$\hat\theta_W$, their difference, D and its method, mean calls, and QC counts)
+$\hat\theta_W$, $\hat\pi-\hat\theta_W$, $D$ and its method, mean calls, and QC counts)
 for non-overlapping windows aligned to position 1, in `PREFIX.windows.tsv`.
 Each window is evaluated on its own sites, so the no-recombination assumption
 behind D's variance applies within a window rather than across a chromosome.
 Windows are listed only when they contain at least one VCF record; the `end`
 column is the nominal window end even past the end of a contig.
 
-## Analytic Tajima's D for a deletion block
+## Analytic Tajima's $D$ for a deletion block
 
 `--deletion-block` treats one VCF, sliced to a single known deletion, as one
 window in which every site is inside the deletion: the same carriers are dots

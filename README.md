@@ -245,7 +245,7 @@ Outputs are written under `results/` by default (or under `results_dir` if provi
 - `summary.html` — genome-wide overview plus per-MAF tables and per-contig per-MAF breakdowns. Each contig gets two binned plots: invariant and missing on a fixed 0–100% axis, and variable sites on their own auto-scaled axis (variable sites are usually a fraction of a percent and are unreadable at 0–100%). The variable axis bound is computed once across all contigs, so contigs remain directly comparable to each other.
 - `maf_by_contig/<sample>/<contig>.maf.gz` — intermediate per-contig MAF chunks produced by the `split_sample_maf` stage (each per-sample MAF is partitioned by reference contig so site calling reads only the relevant slice, and chunks are gzip-compressed to avoid duplicating the alignment corpus uncompressed); these are regenerable intermediates, not final outputs
 
-Both VCFs share the same header and use a single haploid `GT` per sample (`0` for the REF allele, `1`/`2`/... for ALTs in `ALT` order, `.` for missing). `INFO` carries `NS` (non-missing samples), `MS` (missing samples), and `SC` (`invariant` or `variant`). All retained sites are emitted with `FILTER=PASS`; filtered-out positions appear in the BED mask, not the VCFs.
+Both VCFs share the same header and use a single haploid `GT` per sample (`0` for the REF allele, `1`/`2`/... for ALTs in `ALT` order, `.` for missing). A record with any missing call has `FORMAT=GT:MC`, and each missing sample is written `.:G` (gap inside an alignment block), `.:U` (no alignment covers the position), or `.:N` (unknown base, quality mask, or conflicting alignments); called samples omit the trailing `MC`. Records with no missing call keep `FORMAT=GT`. `GT` is always the first subfield. `INFO` carries `NS` (non-missing samples), `MS` (missing samples), and `SC` (`invariant` or `variant`). All retained sites are emitted with `FILTER=PASS`; filtered-out positions appear in the BED mask, not the VCFs.
 
 `all_sites.vcf` remains a required scientific output containing invariant as well as variant retained sites. Report statistics are accumulated during the same calling pass and written separately so generating `summary.html` does not reread the large VCF.
 
@@ -279,13 +279,13 @@ The pipeline still validates that retained sites plus the mask span each contig 
 
 Use [`scripts/popgen_stats.py`](scripts/popgen_stats.py) with a plain or
 gzip-compressed haploid all-sites VCF. `--window BP` is required: the command
-writes `PREFIX.windows.tsv` (sites, S, pi, theta_W, their difference, Tajima's D
+writes `PREFIX.windows.tsv` (sites, $S$, $\hat\pi$, $\hat\theta_W$, $\hat\pi-\hat\theta_W$, Tajima's $D$
 and its method, mean calls, and QC counts for each non-overlapping window),
 `PREFIX.sfs.tsv`, `PREFIX.sfs.png`, and `PREFIX.sfs_info.tsv` (projection size,
 sites used, folding, unpolarized sites, number of VCFs). The CLI reports
-window-level statistics. Window averages summarize the windows. Pooled pi
-and theta_W require summing their numerators and corresponding denominators
-under a common correction. A pooled Tajima's D also requires a variance for
+window-level statistics. Window averages summarize the windows. Pooled $\hat\pi$
+and $\hat\theta_W$ require summing their numerators and corresponding denominators
+under a common correction. A pooled Tajima's $D$ also requires a variance for
 the pooled contrast.
 All sample columns, including a synthetic `REF` when present, participate. Use
 the all-sites file so invariant sites contribute to the per-base denominators.
@@ -301,9 +301,15 @@ python scripts/popgen_stats.py deletion_block.all_sites.vcf \
   --out-prefix deletion_block --deletion-block -n 4
 ```
 
-The CLI warns that it interprets every dot genotype (`.`) as structural absence.
-ARGprep also writes dots for unknown bases, alignment gaps or absence, and
-quality masks. An explicit `N` call is ordinary missingness. Use
+Missing calls are classified with the VCF `MC` field. By default, alignment
+gaps (`.:G`), unaligned positions (`.:U`), and dots without `MC` (VCFs written
+before the field existed, where every missing cause is a dot) are structural
+absence and enter the deletion model; unknown or masked bases (`.:N`) and
+explicit `N` genotypes are ordinary missingness. `--unaligned-as-missing`
+keeps only `.:G` as structural absence and treats `.:U` and dots without `MC`
+as ordinary missingness. The CLI prints which rule is in use. Regenerate
+older VCFs from the MAFs to recover call causes, since unannotated dots carry
+no information about their origin. Use
 `--deletion-block` only after verifying that the input is sliced to one known,
 neutral, single-origin deletion with the same carriers and `N` mask throughout.
 It writes its statistics to `PREFIX.stats.tsv` instead of windows and supports
@@ -323,19 +329,21 @@ Several VCFs may be given at once; their windows are listed in input order and
 their sites are pooled into one SFS. They must have identical sample columns
 and must not share contigs. `--deletion-block` takes exactly one VCF.
 
-Tajima's D uses the exact variance of Ferretti et al. (2012) for missing (`N`)
-data, which reduces to classical D when every site has the same calls. In a
-window with dots, each distinct carrier set is taken to be one deletion, and D,
-pi, and theta_W are computed conditionally on all of them at every site of the
+Tajima's $D$ uses the exact variance of Ferretti et al. (2012) for missing (`N`)
+data, which reduces to classical $D$ when every site has the same calls. In a
+window with dots, each distinct carrier set is taken to be one deletion, and $D$,
+$\hat\pi$, and $\hat\theta_W$ are computed conditionally on all of them at every site of the
 window, with `N`s as ordinary missing data. Carrier sets must be nested or
 disjoint, no carrier set may be the union of others (it could be two
 overlapping deletions), and the window must have at most 40 haplotypes, 4
-deletions, and 8 distinct called-sample patterns; otherwise D is `NA`, with the
-reason in `tajima_d_method`, and pi and theta_W fall back to per-site
+deletions, and 8 distinct called-sample patterns; otherwise $D$ is `NA`, with the
+reason in `tajima_d_method`, and $\hat\pi$ and $\hat\theta_W$ fall back to per-site
 corrections that are not conditioned on the window's deletions.
 
+The deletion correction builds on the conditional spectrum in the
+[Ramos-Onsins et al. (2026) preprint](https://doi.org/10.64898/2026.02.26.708357).
 See [population-genetic methods](docs/popgen_methods.md) for the derivation of
-deletion-conditioned Tajima's D, details of the other corrections, and references.
+the window-level variance and details of the other corrections.
 
 ### Preparing inputs for ARG inference
 
@@ -354,6 +362,8 @@ RelateFileFormats \
 You then supply Relate itself with a genetic map (`--map`) and mutation/recombination rates at run time; a flat constant-rate map is fine if you have no measured map. See the [Relate documentation](https://myersgroup.github.io/relate/) for the full pipeline (`PrepareInputFiles`, ancestral-allele polarization, and mask handling — the per-contig `mask.bed` can seed the accessibility mask).
 
 > **Note:** ARGprep emits a single-allele haploid `GT` per sample. Relate is designed around phased haplotype data, so verify the converted `.haps` treats each sample as one haplotype as you expect before running a large analysis.
+>
+> `ConvertFromVcf` ignores the `FORMAT` column and reads each sample field from its start, so the `GT:MC` records work because `GT` comes first. It does not accept missing genotypes (`.` or `.:G`/`.:U`/`.:N`): any site with a missing sample is silently left out of the `.haps` file (this is from Relate's source, `include/file_formats/FileFormats.cpp`, not its documentation). With `max_missing_count: 0` no retained site has a missing call, so nothing is lost; with a higher value, filter or impute such sites first if they must reach Relate.
 
 **ARGweaver.** Set `emit_argweaver_sites: true` to have the pipeline write a native `.sites` file per contig directly — no conversion step needed. Each `sites/combined.<contig>.sites` is:
 

@@ -83,6 +83,30 @@ def _read_vcf_header_line(path: Path) -> str:
     raise AssertionError(f"No VCF header line found in {path}")
 
 
+def test_vcf_preserves_missing_call_causes(tmp_path):
+    ref = tmp_path / "ref.fa"
+    ref.write_text(">chr1\nACGT\n")
+    maf_dir = tmp_path / "maf"
+    maf_dir.mkdir()
+    _write_pairwise_maf(maf_dir / "s1.maf", "chr1", "ACGT", "s1", "ATGT")
+    # s2 has a gap at position 2, N at position 3, and no alignment at 4.
+    (maf_dir / "s2.maf").write_text("a score=0\ns chr1 0 3 + 4 ACG\ns s2 0 2 + 2 A-N\n\n")
+    prefix = tmp_path / "calls"
+    _run([sys.executable, "scripts/maf_to_sites.py", "--maf-dir", str(maf_dir),
+          "--reference-fasta", str(ref), "--contig", "chr1", "--out-prefix",
+          str(prefix), "--samples", "s1", "s2", "--max-missing-count", "1",
+          "--add-ref"], cwd=Path.cwd())
+    all_sites = prefix.with_suffix(".all_sites.vcf")
+    assert "##FORMAT=<ID=MC," in all_sites.read_text()
+    assert [row[8:] for row in _read_vcf_records(all_sites)] == [
+        ["GT", "0", "0", "0"],
+        ["GT:MC", "1", ".:G", "0"],
+        ["GT:MC", "0", ".:N", "0"],
+        ["GT:MC", "0", ".:U", "0"],
+    ]
+    assert _read_vcf_records(prefix.with_suffix(".vcf"))[0][8:] == ["GT:MC", "1", ".:G", "0"]
+
+
 def _read_bed(path: Path) -> list[tuple]:
     rows = []
     with path.open("r", encoding="utf-8") as handle:
@@ -1214,7 +1238,7 @@ def test_quality_mask_treats_plus_strand_bases_as_missing(tmp_path: Path):
     # The masked base makes ref idx 1 invariant, so no variant is emitted there.
     assert [record[1] for record in variant_records] == []
     pos2 = next(record for record in all_records if record[1] == "2")
-    assert pos2[9:] == ["0", "."]  # s2 now missing at the masked position
+    assert pos2[9:] == ["0", ".:N"]  # s2 now missing at the masked position
     assert s2_mask == [("chr1", 1, 2, "s2")]
 
 
@@ -1259,7 +1283,7 @@ def test_quality_mask_handles_minus_strand_coordinates(tmp_path: Path):
     # Minus-strand coordinate 2 maps to ref idx 1, masking the SNP there.
     assert [record[1] for record in variant_records] == []
     pos2 = next(record for record in all_records if record[1] == "2")
-    assert pos2[9:] == ["0", "."]
+    assert pos2[9:] == ["0", ".:N"]
 
 
 def test_quality_mask_requires_quality_min(tmp_path: Path):

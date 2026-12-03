@@ -231,6 +231,25 @@ def format_gt(call_code: int, alt_order: list[str]) -> str:
     return str(alt_order.index(base) + 1)
 
 
+MISSING_CAUSE = {0: "U", 5: "G", 7: "N"}
+
+
+def format_sample_calls(call_codes, alt_order, missing_count, add_ref):
+    """Return (FORMAT, genotype columns); GT:MC records the cause of each missing call.
+
+    GT stays the first subfield so readers that only parse the start of each
+    sample field (e.g. Relate's ConvertFromVcf) still find it.
+    """
+    genotypes = [format_gt(code, alt_order) for code in call_codes]
+    if missing_count:
+        for i, code in enumerate(call_codes):
+            if code in MISSING_CAUSE:
+                genotypes[i] = f".:{MISSING_CAUSE[code]}"
+    if add_ref:
+        genotypes.append("0")
+    return ("GT:MC" if missing_count else "GT"), "\t".join(genotypes)
+
+
 def sites_allele_string(call_codes: list[int], ref_base: str, add_ref: bool) -> str:
     """One real base per (pseudo-haploid) sample for an ARGweaver .sites line.
 
@@ -255,6 +274,7 @@ def vcf_header(contig: str, contig_len: int, samples: list[str]) -> list[str]:
         '##INFO=<ID=SC,Number=1,Type=String,Description="Site class: invariant or variant">',
         '##FILTER=<ID=PASS,Description="All filters passed">',
         '##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">',
+        '##FORMAT=<ID=MC,Number=1,Type=String,Description="Missing call cause: G alignment gap, U unaligned, N unknown or masked">',
         "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t" + "\t".join(samples),
     ]
 
@@ -474,18 +494,16 @@ def main() -> None:
 
                     info = f"NS={ns};MS={missing}"
                     call_codes = block[:, j].tolist()
+                    fmt, genotypes = format_sample_calls(call_codes, alt_order, missing, add_ref)
                     if not alt_order and allele_set == {ref_base}:
                         counts["all_sites"] += 1
                         counts["invariant"] += 1
                         retained_total += 1
                         invariant_by_window[idx // args.window_bp] += 1
                         sample_called += ~missing_mask[:, j]
-                        genotypes = [format_gt(code, alt_order) for code in call_codes]
-                        if add_ref:
-                            genotypes.append("0")
                         record = (
-                            f"{contig}\t{pos}\t.\t{ref_base}\t.\t.\tPASS\t{info};SC=invariant\tGT\t"
-                            + "\t".join(genotypes)
+                            f"{contig}\t{pos}\t.\t{ref_base}\t.\t.\tPASS\t{info};SC=invariant\t{fmt}\t"
+                            + genotypes
                         )
                         all_sites.write(f"{record}\n")
                         continue
@@ -499,13 +517,10 @@ def main() -> None:
                     sample_carried_variant += called_at_site & (
                         block[:, j] != NUC_TO_CODE[ref_base]
                     )
-                    genotypes = [format_gt(code, alt_order) for code in call_codes]
-                    if add_ref:
-                        genotypes.append("0")
                     alt_field = ",".join(alt_order)
                     record = (
-                        f"{contig}\t{pos}\t.\t{ref_base}\t{alt_field}\t.\tPASS\t{info};SC=variant\tGT\t"
-                        + "\t".join(genotypes)
+                        f"{contig}\t{pos}\t.\t{ref_base}\t{alt_field}\t.\tPASS\t{info};SC=variant\t{fmt}\t"
+                        + genotypes
                     )
                     all_sites.write(f"{record}\n")
                     variants.write(f"{record}\n")

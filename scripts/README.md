@@ -128,8 +128,8 @@ with `N` filling the missing rows, and checks `popstats.py` window output
 against tskit statistics computed on each locus alone. Run both through
 `hpc_run` on the cluster.
 
-Good inputs are [window_to_fasta.py](#window_to_fastapy) output (reference-anchored, deletions
-as `N`) and [maf_to_fasta.py](#maf_to_fastapy) output (gapped alignment).
+Good inputs are [window_to_fasta.py](#window_to_fastapy) output (reference-anchored;
+deletions are `-` at retained sites and `N` elsewhere, both treated as missing) and [maf_to_fasta.py](#maf_to_fastapy) output (gapped alignment).
 
 ## `window_to_fasta.py`
 
@@ -147,27 +147,30 @@ python scripts/window_to_fasta.py \
 ```
 
 `--start`/`--end` are 1-based inclusive. Output is the reference sequence followed by one
-sequence per sample. It builds each sample by starting from the reference, overwriting
-positions where that sample's `GT` names a different allele, then overwriting every
-interval in `combined.<contig>.<sample>.missing.bed` with `N`.
+sequence per sample. It builds each sample by starting from the reference, overwriting every
+interval in `combined.<contig>.<sample>.missing.bed` with `N`, then applying the sample's
+`GT` (read by its `FORMAT` position) at each retained site: a different allele replaces the
+reference base, an alignment gap (`.:G`) becomes `-`, and any other missing call (`.:U`,
+`.:N`, or a dot without `MC`) stays `N`.
 
 It requires `all_sites.vcf` rather than the variant-only VCF: starting from the reference
 and patching in differences is only sound if every invariant position was positively
 called as matching reference. The variant-only VCF cannot distinguish "called, matches
 reference" from "never assessed".
 
-**Indels are not represented, in either direction.** Every output sequence is exactly the
-window length and contains no gap characters, because the whole pipeline works in
-reference coordinates:
+**Indels are only partly represented.** Every output sequence is exactly the window
+length, because the whole pipeline works in reference coordinates:
 
 - An **insertion** in a sample consumes no reference position, so the inserted bases are
   dropped and leave no trace in the FASTA.
-- A **deletion** in a sample is recorded as *missing*, not as a gap, so it appears as `N`.
+- A **deletion** in a sample appears as `-` only at sites retained in `all_sites.vcf`.
+  With `max_missing_count: 0`, every site where any sample has a gap is masked, so no
+  `-` appears; deleted positions at masked sites are `N`.
 
-An `N` is therefore ambiguous: it may mean the sample never aligned there, that the
-sample carries a deletion, that the base was `N`/ambiguous in the MAF, or that it fell
-below `quality_min`. The per-sample `.missing.bed` merges those same cases and cannot
-separate them either; recovering that distinction means going back to the MAF. Treat the
+An `N` can therefore still mean the sample never aligned there, that the base was
+`N`/ambiguous in the MAF or fell below `quality_min`, or that the sample carries a
+deletion at a masked site. The per-sample `.missing.bed` merges those cases; recovering
+every deletion means going back to the MAF (see `maf_to_fasta.py` below). Treat the
 output as a reference-anchored substitution view, not as a true alignment.
 
 The window is held in memory once per sample, so this is intended for kilobase-scale
@@ -227,8 +230,8 @@ worth stating outright.
 Characters mean: `A`/`C`/`G`/`T` a called base; `-` a gap, meaning either a deletion in
 that sample or padding beside another sample's insertion; `N` no information — the sample
 never aligned there, the MAF base was ambiguous, it fell below `--quality-min`, blocks
-conflicted, or `--mask-bed` masked the position. Unlike `window_to_fasta.py`, `N` no
-longer conflates deletions with the rest.
+conflicted, or `--mask-bed` masked the position. Unlike `window_to_fasta.py`, which shows
+deletions as `-` only at retained sites, `N` here never stands for a deletion.
 
 ## `simulate_msprime_indels.py`
 

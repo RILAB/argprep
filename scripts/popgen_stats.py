@@ -217,18 +217,29 @@ def open_ancestral(path):
     return IndexedAncestralStates(path) if has_tabix_index(path) else AncestralStates(path)
 
 
-def genotype_counts(fmt, genotypes, alleles, samples, want_mask=False):
+def genotype_counts(fmt, genotypes, alleles, samples, want_mask=False, *, unaligned_as_missing=False):
     """Count haploid calls in one record's sample columns.
 
     Returns (Counter of called alleles, dot calls, N calls, mask or None),
     where the mask has one character per sample: "c" for called, "." or "N".
-    ARGprep records (FORMAT=GT, one character per genotype) are counted with
-    C-level string operations; anything else uses the general parser.
+    ARGprep records (FORMAT=GT or GT:MC, one character per genotype once the
+    missing-call causes are folded in) are counted with C-level string
+    operations; anything else uses the general parser.
     """
-    if (fmt == "GT" and len(alleles) <= len(DIGITS)
-            and len(genotypes) == 2 * samples - 1
-            and genotypes[1::2] == "\t" * (samples - 1)):
-        calls = genotypes[::2]
+    fast = genotypes
+    if fmt == "GT:MC":
+        # Fold each cause into one character: "." enters the deletion model, "N"
+        # is ordinary missingness. A leftover ":" (e.g. an invalid cause) fails
+        # the shape check below and reaches the general parser, which reports it.
+        if unaligned_as_missing:
+            fast = (genotypes.replace(".:G", "\0").replace(".:U", "N").replace(".:N", "N")
+                    .replace(".", "N").replace("\0", "."))
+        else:
+            fast = genotypes.replace(".:G", ".").replace(".:U", ".").replace(".:N", "N")
+    if (fmt in {"GT", "GT:MC"} and len(alleles) <= len(DIGITS)
+            and len(fast) == 2 * samples - 1
+            and fast[1::2] == "\t" * (samples - 1)):
+        calls = fast[::2]
         counts = Counter()
         for index, allele in enumerate(alleles):
             copies = calls.count(DIGITS[index])
@@ -237,6 +248,11 @@ def genotype_counts(fmt, genotypes, alleles, samples, want_mask=False):
         deleted = calls.count(".")
         unknown = calls.count("N")
         if sum(counts.values()) + deleted + unknown == samples:
+            if unaligned_as_missing and deleted and fmt == "GT":
+                # Legacy GT-only records do not identify the cause of a dot.
+                unknown += deleted
+                deleted = 0
+                calls = calls.replace(".", "N")
             unknown += counts.pop("N", 0)
             mask = None
             if want_mask:
@@ -249,13 +265,22 @@ def genotype_counts(fmt, genotypes, alleles, samples, want_mask=False):
     fields = genotypes.split("\t")
     if len(fields) != samples:
         raise ValueError("expected one genotype column per sample")
-    gt_index = fmt.split(":").index("GT")
+    tags = fmt.split(":")
+    gt_index = tags.index("GT")
+    cause_index = tags.index("MC") if "MC" in tags else None
     counts = Counter()
     mask = []
     for sample in fields:
-        gt = sample.split(":")[gt_index]
-        if gt in {".", "N"}:
-            call = gt
+        sample_fields = sample.split(":")
+        gt = sample_fields[gt_index]
+        if gt == ".":
+            cause = (sample_fields[cause_index] if cause_index is not None
+                     and cause_index < len(sample_fields) else ".") or "."
+            if cause not in {"G", "U", "N", "."}:
+                raise ValueError(f"invalid missing-call cause {cause!r}")
+            call = "N" if cause == "N" or (cause != "G" and unaligned_as_missing) else "."
+        elif gt == "N":
+            call = "N"
         elif gt.isascii() and gt.isdecimal():
             call = alleles[int(gt)]
         else:
@@ -277,7 +302,7 @@ def vcf_samples(path):
     raise ValueError(f"{path}: missing #CHROM header line")
 
 
-def read_vcf(path, *, deletion_block=False):
+def read_vcf(path, *, deletion_block=False, unaligned_as_missing=False):
     """Yield (chrom, pos), allele Counter, dot calls, N calls and the call mask per record."""
     signature = None
     previous = 0
@@ -299,7 +324,8 @@ def read_vcf(path, *, deletion_block=False):
                 raise ValueError(f"{chrom}:{pos}: expected single-nucleotide alleles")
             try:
                 counts, deleted, unknown, mask = genotype_counts(
-                    fields[8], fields[9], alleles, samples, True)
+                    fields[8], fields[9], alleles, samples, True,
+                    unaligned_as_missing=unaligned_as_missing)
             except (IndexError, ValueError) as exc:
                 raise ValueError(f"{chrom}:{pos}: invalid haploid GT ({exc})") from exc
             position = int(pos)
@@ -402,7 +428,7 @@ def unsorted_window_vcf(chrom, pos):
     return ValueError(f"{chrom}:{pos}: --window requires VCFs sorted by contig and position")
 
 
-def tally(path, states, *, deletion_block=False, window=None):
+def tally(path, states, *, deletion_block=False, window=None, unaligned_as_missing=False):
     """Return (block counts or None, spectrum, contigs in order, window rows) for one VCF."""
     block = Counts(track_patterns=False) if deletion_block else None
     unpolarized = 0
@@ -410,7 +436,9 @@ def tally(path, states, *, deletion_block=False, window=None):
     contigs = []
     rows = []
     current = win = last = None
-    for key, counts, deleted, unknown, mask in read_vcf(path, deletion_block=deletion_block):
+    for key, counts, deleted, unknown, mask in read_vcf(
+        path, deletion_block=deletion_block, unaligned_as_missing=unaligned_as_missing,
+    ):
         chrom, pos = key
         if not contigs or contigs[-1] != chrom:
             if chrom in contigs and window:
@@ -464,15 +492,17 @@ def block_summary(block):
 
 
 def _tally_worker(task):
-    index, path, ancestral, deletion_block, window = task
+    index, path, ancestral, deletion_block, window, unaligned_as_missing = task
     states = IndexedAncestralStates(ancestral) if ancestral is not None else None
-    result = tally(path, states, deletion_block=deletion_block, window=window)
+    result = tally(path, states, deletion_block=deletion_block, window=window,
+                   unaligned_as_missing=unaligned_as_missing)
     if states is not None:
         states.finish()
     return index, path, result
 
 
-def summarize_files(paths, ancestral=None, *, jobs=1, deletion_block=False, window=None):
+def summarize_files(paths, ancestral=None, *, jobs=1, deletion_block=False, window=None,
+                    unaligned_as_missing=False):
     """Process VCFs that cover disjoint contigs, optionally in parallel.
 
     Returns (summary, spectrum, window rows); rows follow the order of `paths`.
@@ -498,12 +528,14 @@ def summarize_files(paths, ancestral=None, *, jobs=1, deletion_block=False, wind
         raise ValueError("--jobs with --ancestral needs a bgzip-compressed, tab-separated table "
                          "indexed with: tabix -s1 -b2 -e2 -S1 TABLE.gz")
     if parallel:
-        tasks = [(index, path, ancestral, deletion_block, window) for index, path in enumerate(paths)]
+        tasks = [(index, path, ancestral, deletion_block, window, unaligned_as_missing)
+                 for index, path in enumerate(paths)]
         with multiprocessing.get_context("fork").Pool(min(jobs, len(paths))) as pool:
             results = list(pool.imap_unordered(_tally_worker, tasks))
     else:
         states = open_ancestral(ancestral) if ancestral is not None else None
-        results = [(index, path, tally(path, states, deletion_block=deletion_block, window=window))
+        results = [(index, path, tally(path, states, deletion_block=deletion_block, window=window,
+                                       unaligned_as_missing=unaligned_as_missing))
                    for index, path in enumerate(paths)]
         if states is not None:
             states.finish()
@@ -588,12 +620,21 @@ def main():
                              "known, completely linked deletion, written to PREFIX.stats.tsv. "
                              "Requires fixed carrier and N masks and at most "
                              f"{MAX_WINDOW_HAPLOTYPES} haplotypes after excluding Ns.")
+    parser.add_argument("--unaligned-as-missing", action="store_true",
+                        help="Treat unaligned calls and unannotated dots as ordinary missingness. "
+                             "By default they are grouped with alignment gaps. "
+                             "Unknown and masked calls are always ordinary missingness.")
     args = parser.parse_args()
     if args.window is None and not args.deletion_block:
         parser.error("--window is required (or use --deletion-block)")
-    print('WARNING: this analysis assumes every GT "." is structural absence and applies a deletion model. '
-          'ARGprep also encodes unknown bases, absent alignments, and quality masks as ".". '
-          'An explicit "N" call is ordinary missingness.', file=sys.stderr)
+    if args.unaligned_as_missing:
+        print("Only annotated alignment gaps enter the deletion model. Unaligned calls and "
+              "unannotated dots are ordinary missingness.", file=sys.stderr)
+    else:
+        print("WARNING: alignment gaps, unaligned calls, and unannotated dots enter the deletion model. "
+              "Legacy VCFs have unannotated dots for all missing-call causes. "
+              "Use --unaligned-as-missing to treat unaligned calls and unannotated dots as ordinary missingness.",
+              file=sys.stderr)
     if args.deletion_block:
         print("The deletion-block null assumes a single-origin neutral deletion, "
               "constant population size, and no recombination within the block.", file=sys.stderr)
@@ -607,7 +648,8 @@ def main():
                 raise ValueError(f"output already exists: {path}")
         summary, spectrum, rows = summarize_files(args.vcf, args.ancestral, jobs=args.jobs,
                                                   deletion_block=args.deletion_block,
-                                                  window=args.window)
+                                                  window=args.window,
+                                                  unaligned_as_missing=args.unaligned_as_missing)
         if not spectrum:
             raise ValueError("no sites eligible for the SFS")
         target = args.n if args.n is not None else min(n for n, _ in spectrum)
