@@ -32,8 +32,8 @@ If $S$ is the number of segregating sites and $P$ is the sum of observed
 pairwise differences, the reported per-base estimates are
 $\hat\theta_W=S/\sum_x s_x$ and $\hat\pi=P/\sum_x q_x$.
 Positions with fewer than two calls or more than two observed alleles are
-excluded. All statistics are reported per window (see [Windows](#windows));
-there is no genome-wide pooled summary. The ordinary-missingness estimators follow
+excluded. All statistics are reported per window (see [Windows](#windows)).
+The ordinary-missingness estimators follow
 [Ferretti et al. (2012)](https://doi.org/10.1534/genetics.112.139949), and the
 deletion correction uses the conditional spectrum and renormalization in
 [Ramos-Onsins et al. (2026), equations 10 and 16](https://doi.org/10.64898/2026.02.26.708357).

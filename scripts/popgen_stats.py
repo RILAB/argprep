@@ -604,7 +604,7 @@ def summarize_files(paths, ancestral=None, *, jobs=1, deletion_block=False, wind
 
     Returns (summary, spectrum, window rows); rows follow the order of `paths`.
     The summary holds run information (and the block statistics with
-    `deletion_block`); there are no statistics pooled across windows.
+    `deletion_block`).
     """
     if jobs < 1:
         raise ValueError("--jobs must be at least 1")

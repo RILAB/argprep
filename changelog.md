@@ -9,6 +9,17 @@ v1.0 was a full rewrite from the legacy TASSEL/gVCF/GATK pipeline — the
 pre-v1.0 (`v0.x`) entries at the bottom describe that older lineage and do not
 carry forward to the v1.x series.
 
+## Unreleased
+
+### Fixed
+
+- `window_to_fasta.py` writes positions the workflow masked as `N` for every
+  sample. It used to start from the reference and blank only each sample's
+  missing intervals, so a masked site showed the reference base for called
+  samples, even ones carrying another allele. Its FASTAs now give the same
+  `popgen_stats.py` results as the all-sites VCF. `--bed-dir` and
+  `--bed-prefix` are no longer needed and are ignored.
+
 ## v1.13
 
 ### Upgrade note

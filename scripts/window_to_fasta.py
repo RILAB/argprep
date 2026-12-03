@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Standalone (non-workflow) helper: build a reference-anchored FASTA alignment
-for a single window from combined.<contig>.all_sites.vcf + per-sample missing
-BEDs.
+for a single window from combined.<contig>.all_sites.vcf.
+
+Every sample starts as N; only positions retained in the all-sites VCF are
+filled in. Positions the workflow masked (absent from the VCF) stay N for every
+sample, so the FASTA never shows a base the pipeline did not call.
 
 Usage:
     python scripts/window_to_fasta.py \\
         --vcf results/sites/combined.<contig>.all_sites.vcf \\
-        --bed-dir results/sites \\
         --reference /path/to/reference.fa \\
         --contig <contig> --start <start> --end <end> \\
         --out window.fa
@@ -68,49 +70,32 @@ def parse_vcf(vcf: Path, contig: str, start: int, end: int):
     return samples, records
 
 
-def apply_missing_bed(bed: Path, seq: bytearray, contig: str, start: int, end: int) -> None:
-    with open(bed) as fh:
-        for line in fh:
-            f = line.rstrip("\n").split("\t")
-            if len(f) < 3 or f[0] != contig:
-                continue
-            bs, be = int(f[1]), int(f[2])
-            # BED is 0-based half-open; window in 1-based inclusive [start, end]
-            # overlap range (1-based): [max(bs+1, start), min(be, end)]
-            lo = max(bs + 1, start)
-            hi = min(be, end)
-            if lo > hi:
-                continue
-            for p in range(lo, hi + 1):
-                seq[p - start] = ord("N")
-
-
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--vcf", type=Path, required=True)
-    ap.add_argument("--bed-dir", type=Path, required=True)
+    ap.add_argument("--bed-dir", type=Path,
+                    help="Deprecated and ignored: masked and missing positions now come from the VCF")
     ap.add_argument("--reference", type=Path, required=True)
     ap.add_argument("--contig", required=True)
     ap.add_argument("--start", type=int, required=True, help="1-based inclusive")
     ap.add_argument("--end", type=int, required=True, help="1-based inclusive")
-    ap.add_argument("--bed-prefix", default="combined")
+    ap.add_argument("--bed-prefix", help="Deprecated and ignored")
     ap.add_argument("--ref-name", default="REF", help="Name used for the reference sequence header")
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
 
     ref_seq = fetch_reference(args.reference, args.contig, args.start, args.end)
     samples, records = parse_vcf(args.vcf, args.contig, args.start, args.end)
-    print(f"window length: {len(ref_seq)} bp; samples: {len(samples)}; variant records: {len(records)}", file=sys.stderr)
+    print(f"window length: {len(ref_seq)} bp; samples: {len(samples)}; retained sites: {len(records)}", file=sys.stderr)
 
-    out_seqs: dict[str, bytearray] = {s: bytearray(ref_seq, "ascii") for s in samples}
+    if args.bed_dir is not None or args.bed_prefix is not None:
+        print("note: --bed-dir/--bed-prefix are ignored; positions absent from the "
+              "all-sites VCF are written as N", file=sys.stderr)
 
-    # Missing intervals first, so that VCF records (including "-" for alignment
-    # gaps at retained sites) take precedence over the N they would otherwise get.
-    for s in samples:
-        bed = args.bed_dir / f"{args.bed_prefix}.{args.contig}.{s}.missing.bed"
-        if not bed.exists():
-            sys.exit(f"missing BED not found: {bed}")
-        apply_missing_bed(bed, out_seqs[s], args.contig, args.start, args.end)
+    # The all-sites VCF and mask.bed tile the contig, so a position without a
+    # VCF record was masked: no sample has a trustworthy call there.
+    width = len(ref_seq)
+    out_seqs: dict[str, bytearray] = {s: bytearray(b"N" * width) for s in samples}
 
     for pos, ref, alts, gts in records:
         idx = pos - args.start

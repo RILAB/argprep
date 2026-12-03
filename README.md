@@ -285,10 +285,7 @@ writes `PREFIX.windows.tsv` (sites, $S$, $\hat\pi$, $\hat\theta_W$, $\hat\pi-\ha
 and its method, mean calls, and QC counts for each non-overlapping window),
 `PREFIX.sfs.tsv`, `PREFIX.sfs.png`, and `PREFIX.sfs_info.tsv` (projection size,
 sites used, folding, unpolarized sites, number of input files). The CLI reports
-window-level statistics. Window averages summarize the windows. Pooled $\hat\pi$
-and $\hat\theta_W$ require summing their numerators and corresponding denominators
-under a common correction. A pooled Tajima's $D$ also requires a variance for
-the pooled contrast.
+window-level statistics.
 All sample columns, including a synthetic `REF` when present, participate. Use
 the all-sites file so invariant sites contribute to the per-base denominators.
 
@@ -314,13 +311,11 @@ anything else (`N`, `?`, IUPAC codes) is ordinary missingness. In a
 `maf_to_fasta.py` alignment, `-` also pads the samples that lack another
 sample's insertion; that absence is treated as a deletion too. `--ancestral` and
 `--unaligned-as-missing` do not apply, so the SFS is folded. FASTA and VCF
-inputs give identical results for the same calls. For ARGprep output, prefer
-the all-sites VCF: `window_to_fasta.py` FASTAs also contain the positions ARGprep
-masked (shown as the reference base or `N`), so they add sites the VCF
-excludes. On the bundled example, 10 kb windows had the same segregating sites
-but 5–45% more analyzed sites, which lowers $\hat\pi$ and $\hat\theta_W$
-and changes $D$. FASTA input is meant for alignments that are not ARGprep site
-VCFs. With `maf_to_fasta.py`, pass `--mask-bed` so masked positions are `N` for
+inputs give identical results for the same calls. A `window_to_fasta.py` FASTA
+writes masked positions as `N` for every sample, so it gives the same statistics
+and SFS as the all-sites VCF it was built from (checked on the bundled example);
+only the QC counts `vcf_sites`, `sites_with_unknown_calls` and `low_call_sites`
+also count the masked columns. With `maf_to_fasta.py`, pass `--mask-bed` so masked positions are `N` for
 every sample and drop out (not checked against the VCF).
 
 Missing calls are classified with the VCF `MC` field. By default, alignment

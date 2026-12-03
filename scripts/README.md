@@ -21,23 +21,22 @@ a variant table:
 ```bash
 python scripts/window_to_fasta.py \
   --vcf results/sites/combined.<contig>.all_sites.vcf \
-  --bed-dir results/sites \
   --reference /path/to/reference.fa \
   --contig <contig> --start <start> --end <end> \
   --out window.fa
 ```
 
 `--start`/`--end` are 1-based inclusive. Output is the reference sequence followed by one
-sequence per sample. It builds each sample by starting from the reference, overwriting every
-interval in `combined.<contig>.<sample>.missing.bed` with `N`, then applying the sample's
-`GT` (read by its `FORMAT` position) at each retained site: a different allele replaces the
-reference base, an alignment gap (`.:G`) becomes `-`, and any other missing call (`.:U`,
-`.:N`, or a dot without `MC`) stays `N`.
+sequence per sample. Every sample starts as `N`, and only positions retained in the
+all-sites VCF are filled in, from the sample's `GT` (read by its `FORMAT` position): the
+called allele, `-` for an alignment gap (`.:G`), and `N` for any other missing call (`.:U`,
+`.:N`, or a dot without `MC`). A position the workflow masked has no VCF record, so it is
+`N` for every sample; the FASTA never shows a base the pipeline did not call. `--bed-dir`
+and `--bed-prefix` are still accepted for older command lines but are ignored.
 
-It requires `all_sites.vcf` rather than the variant-only VCF: starting from the reference
-and patching in differences is only sound if every invariant position was positively
-called as matching reference. The variant-only VCF cannot distinguish "called, matches
-reference" from "never assessed".
+It requires `all_sites.vcf` rather than the variant-only VCF: only the all-sites file
+records invariant positions that were positively called as matching the reference. In
+the variant-only VCF, "called, matches reference" and "masked" look the same.
 
 **Indels are only partly represented.** Every output sequence is exactly the window
 length, because the whole pipeline works in reference coordinates:
@@ -48,10 +47,9 @@ length, because the whole pipeline works in reference coordinates:
   With `max_missing_count: 0`, every site where any sample has a gap is masked, so no
   `-` appears; deleted positions at masked sites are `N`.
 
-An `N` can therefore still mean the sample never aligned there, that the base was
-`N`/ambiguous in the MAF or fell below `quality_min`, or that the sample carries a
-deletion at a masked site. The per-sample `.missing.bed` merges those cases; recovering
-every deletion means going back to the MAF (see `maf_to_fasta.py` below). Treat the
+An `N` can therefore mean the workflow masked the position, the sample never aligned
+there, the base was `N`/ambiguous in the MAF or fell below `quality_min`, or the sample
+carries a deletion at a masked site. Recovering every deletion means going back to the MAF (see `maf_to_fasta.py` below). Treat the
 output as a reference-anchored substitution view, not as a true alignment.
 
 The window is held in memory once per sample, so this is intended for kilobase-scale
