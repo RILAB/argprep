@@ -9,7 +9,56 @@ v1.0 was a full rewrite from the legacy TASSEL/gVCF/GATK pipeline — the
 pre-v1.0 (`v0.x`) entries at the bottom describe that older lineage and do not
 carry forward to the v1.x series.
 
-## Unreleased
+## v1.13
+
+### Upgrade note
+
+- **Site VCFs record why a call is missing.** In `all_sites.vcf` and the
+  variant-only VCF, a record with any missing call now has `FORMAT=GT:MC`, and
+  each missing sample is written `.:G` (gap inside an alignment block), `.:U`
+  (no alignment covers the position), or `.:N` (unknown base, quality mask, or
+  conflicting alignments). Records with no missing call keep `FORMAT=GT`, and
+  `GT` is always the first subfield. Genotypes, sites, masks, and BEDs are
+  unchanged: on the bundled example, the default configuration and one
+  retaining partially called sites gave identical outputs apart from `MC` and
+  the report's run metadata.
+- **If you parse the VCFs yourself,** read `GT` as the first `:`-separated
+  subfield of each sample column rather than assuming the column is a single
+  character or that `FORMAT` is exactly `GT`. Relate's `ConvertFromVcf` reads
+  `GT` from the start of each field, so it is unaffected; as before, it drops
+  any site with a missing genotype.
+- **Expect a rerun of the per-contig jobs:** `maf_to_sites.py` changed, and its
+  script hash is a rule param.
+
+### New
+
+- `scripts/popgen_stats.py` (**beta**): $S$, $\hat\pi$, $\hat\theta_W$ and
+  Tajima's $D$ in non-overlapping windows (`--window`, required), plus a
+  projected SFS, from the all-sites VCFs. Methods are in
+  [docs/popgen_methods.md](docs/popgen_methods.md); the methods, output columns,
+  and method labels may change after review and feedback.
+  - Tajima's $D$ uses the exact variance of Ferretti et al. (2012) for missing
+    data, and Tajima's closed form when every site has the same calls.
+  - Windows with dots are conditioned on their deletions at every site with an
+    exact coalescent recursion (nested or disjoint deletions, `N`s, up to 40
+    haplotypes), building on the deletion-interior spectrum of Ramos-Onsins et
+    al. (2026). `--deletion-block` analyzes one VCF sliced to one deletion.
+  - Missing calls use the new `MC` field: `.:N` is ordinary missingness; `.:G`,
+    `.:U`, and dots in older VCFs are deletions, and `--unaligned-as-missing`
+    keeps only `.:G`.
+  - `--jobs` processes per-contig VCFs in parallel; `--ancestral` unfolds the
+    SFS from a streamed or tabix-indexed table.
+  - Outputs: `PREFIX.windows.tsv`, `PREFIX.sfs.tsv`, `PREFIX.sfs_info.tsv`,
+    `PREFIX.sfs.png` (or `PREFIX.stats.tsv` with `--deletion-block`). There is
+    no genome-wide pooled summary.
+  - It works from the VCFs; the FASTA-based `popstats.py` helper is unchanged.
+
+### Changed
+
+- `window_to_fasta.py` reads `GT` by its `FORMAT` position and writes alignment
+  gaps (`.:G`) at retained sites as `-`; other missing calls remain `N`.
+  `popstats.py` treats `-` as missing, so its results on this output are
+  unchanged.
 
 ### Fixed
 

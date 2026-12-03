@@ -1,0 +1,4 @@
+maf_dir: example_data/missing_calls/maf
+reference_fasta: example_data/missing_calls/reference.fa
+results_dir: example_results/missing_calls
+max_missing_count: 1

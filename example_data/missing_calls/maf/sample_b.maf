@@ -1,0 +1,5 @@
+##maf version=1
+
+a score=0
+s chr1     0 8 + 8 ACGTACGT
+s sample_b 0 8 + 8 ATGTCCGT

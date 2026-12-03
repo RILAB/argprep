@@ -1,0 +1,9 @@
+##maf version=1
+
+a score=0
+s chr1     0 4 + 8 ACGT
+s sample_e 0 3 + 7 A-NT
+
+a score=0
+s chr1     5 3 + 8 CGT
+s sample_e 4 3 + 7 CGT

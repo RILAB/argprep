@@ -275,7 +275,9 @@ The `site_summary.tsv` contains one metric per row with columns `metric` and `va
 
 The pipeline still validates that retained sites plus the mask span each contig exactly, but that check is now internal and is no longer written as a separate `coverage.txt` file.
 
-### Population-genetic statistics and the SFS
+### Population-genetic statistics and the SFS (beta)
+
+> **Beta (v1.13):** the statistical methods, output columns, and method labels may change after review and user feedback. This is separate from the FASTA-based [`popstats.py`](scripts/README.md#popstatspy) helper.
 
 Use [`scripts/popgen_stats.py`](scripts/popgen_stats.py) with a plain or
 gzip-compressed haploid all-sites VCF. `--window BP` is required: the command
