@@ -1,0 +1,693 @@
+\documentclass[11pt]{article}
+
+\usepackage[a4paper,margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{tabularx}
+\usepackage{tikz}
+\usepackage{hyperref}
+
+\newcommand{\ev}{\mathbb{E}}
+\newcommand{\Edel}{\mathbb{E}_{\mathrm{del}}}
+\newcommand{\Vdel}{\operatorname{Var}_{\mathrm{del}}}
+\newcommand{\Var}{\operatorname{Var}}
+\newcommand{\Cov}{\operatorname{Cov}}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\newtheorem{proposition}{Proposition}
+\newtheorem{lemma}{Lemma}
+\theoremstyle{remark}
+\newtheorem*{remark}{Remark}
+
+\title{Deletion-conditioned diversity estimators and Tajima's $D$:\\
+derivations and numerical validation of the ARGprep implementation}
+\author{Companion note to Ramos-Onsins, Ross-Ibarra, C\'aceres \& Ferretti (2026)}
+\date{Draft, December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+The preprint derives the expected site frequency spectrum (SFS) of neutral
+SNPs completely linked to a single neutral structural variant (SV), and uses
+it to centre diversity estimators and neutrality tests. ARGprep's
+\code{popgen\_stats.py} turns this into a test that can be applied to
+windows of real alignments. This note sets out the additional mathematics this
+required and how it was checked. Relative to the preprint, the new
+pieces are: (i) the null variance of the SV-centred Tajima contrast, which
+makes $D$ a standardized statistic; (ii) conditioning all sites of a window
+jointly on one genealogy, so sites inside and outside a deletion share
+covariance; (iii) several nested or disjoint deletions in the same window;
+(iv) ordinary missing data (\texttt{N}) alongside deletions, extending
+Ferretti et al.\ (2012); and (v) an exact recursion over coalescent states
+that computes the required first and second moments without simulation.
+Everything here has been implemented and checked numerically; none of it has
+been reviewed as a derivation.
+\end{abstract}
+
+\section{Model and notation}
+
+A window holds $L$ analysed sites and $n$ haploid samples (after dropping
+samples that are \texttt{N} at every site of the window). We assume:
+\begin{enumerate}
+\item No recombination within the window: every site shares one genealogy
+  $\mathcal T$ drawn from the standard neutral coalescent. Branch lengths are in
+  units where each pair of lineages coalesces at rate~1.
+\item Infinite sites: SNP mutations fall on each branch $e$ at each site as a
+  Poisson process of rate $\theta/2$ per unit length, so $\ev[S]=\theta a_n$
+  per site with complete data, where $a_n=\sum_{j=1}^{n-1}1/j$.
+\item Each deletion is neutral, arose once, and removed the sequence of every
+  sample below the branch on which it arose. Its \emph{carriers} $C_k$ are the
+  samples lacking sequence.
+\item \texttt{N} calls are missing independently of the genealogy and the
+  alleles (as in Ferretti et al.\ 2012).
+\end{enumerate}
+
+At site $x$ the \emph{called set} $A_x$ is the set of samples with a base: the
+samples that are neither carriers of a deletion covering $x$ nor \texttt{N}.
+Write $n_x=|A_x|$ and
+\[
+p_m(i)=\frac{2i(m-i)}{m(m-1)},
+\]
+the pairwise-difference weight of a SNP with $i$ copies of one allele among
+$m$ calls. Sites are grouped into \emph{types} $t$ by called set: $A_t$,
+$n_t=|A_t|$, with $L_t$ sites of type $t$ and $\sum_t L_t=L$. For a branch $e$
+of $\mathcal T$ with length $\ell_e$ and descendant set $\mathrm{desc}(e)$, let
+$i_t(e)=|\mathrm{desc}(e)\cap A_t|$. A mutation on $e$ at a type-$t$ site is
+observed as a SNP with $i_t(e)$ copies when $0<i_t(e)<n_t$, and is invisible
+otherwise (for example, a mutation on a branch above carriers only, at a site
+inside the deletion).
+
+The observed statistics are $S$, the number of segregating sites, and
+$\Pi=\sum_{\text{SNPs}}p_{n_x}(i_x)$, the summed pairwise difference.
+
+\section{Background: Ferretti et al.\ (2012) and how it is implemented}
+\label{sec:ferretti}
+
+With \texttt{N}s but no deletions, $\hat\theta_W=S/\sum_x a_{n_x}$ and
+$\hat\pi=\Pi/L$. Ferretti et al.\ write the contrast
+$U=L(\hat\pi-\hat\theta_W)=\sum_{\text{SNPs}}w_x(i)$ with
+$w_x(i)=p_{n_x}(i)-K$, $K=L/\sum_x a_{n_x}$ (their eq.~6), and give its exact
+variance (their eq.~8),
+\begin{equation}
+\Var(U)=\theta\sum_x\sum_i\frac{w_x(i)^2}{i}
++\theta^2\sum_{x,y}\sum_{i,j}w_x(i)\,w_y(j)\,\frac{\Cov(\xi_i(x),\xi_j(y))}{\theta^2},
+\label{eq:ferretti}
+\end{equation}
+where the covariance depends on the pair of sites only through
+$(n_x,n_y,n_{xy})$, with $n_{xy}=|A_x\cap A_y|$. The pair sums include $x=y$,
+and $\theta^2$ is estimated from $\ev[S(S-1)]$ (their eq.~16).
+
+ARGprep evaluates the covariance by a route that differs from transcribing
+their eqs.~11--12, and the difference is worth recording. Fu's (1995) pair
+probabilities $P^S_{kl}$ (the two mutations on nested branches) and
+$P^E_{kl}$ (on disjoint branches) are taken for the $n_x+n_y-n_{xy}$ samples
+called at either site. The two carrier sets of sizes $k$ and $l$ are then drawn
+uniformly as nested or disjoint subsets of that union, and the numbers of them
+called at $x$ and at $y$ follow from multivariate hypergeometric counts. Summing
+over $k$, $l$ gives $P_{ij}(n_x,n_y,n_{xy})$ directly. With complete data the
+variance reduces to Tajima's (1989) constants, and the code then uses those
+constants (method \code{classical}). With more than 2{,}000 distinct called-set
+patterns, the pair sum is estimated from 200{,}000 random site pairs, as the
+paper's Discussion suggests (method \code{ferretti\_2012\_sampled\_pairs}).
+
+\section{Conditioning a window on its deletions}
+\label{sec:window-model}
+
+\subsection{Conditioning weight}
+
+Let $F_k(\mathcal T)$ be the length of the branch whose descendant set is
+exactly $C_k$, or $0$ if $C_k$ is not a clade of $\mathcal T$. If deletions
+arise at a small rate $\nu/2$ per unit length, independently given the tree,
+the probability of observing deletions with carrier sets $C_1,\dots,C_K$ is
+proportional to $\prod_k F_k$ as $\nu\to0$. Conditioning on them therefore
+reweights the genealogy:
+\begin{equation}
+\Edel[Y]=\frac{\ev\!\left[Y\prod_{k=1}^K F_k\right]}{\ev\!\left[\prod_{k=1}^K F_k\right]}.
+\label{eq:weight}
+\end{equation}
+For $K=1$ this is the single-SV conditioning of the preprint. The preprint
+conditions on the sample count $i=|C_1|$; by exchangeability, conditioning on a
+specific carrier set of size $i$ gives the same distribution of SFS statistics.
+
+Equation~\eqref{eq:weight} conditions \emph{every} site of the window, not
+only the sites inside a deletion. Sites outside every deletion therefore have
+the preprint's flanking-region spectrum (the sum of the $sn$, $co$, $en$, $cm$
+and $sd$ components), and sites inside deletion $k$ have its deletion-interior
+spectrum, but now with a joint distribution across sites because they share
+$\mathcal T$.
+
+\subsection{Which windows the model covers}
+
+The carriers of each distinct dot mask in a window are taken to be one
+deletion. Three rules follow from the model:
+\begin{itemize}
+\item \emph{Compatibility.} The $C_k$ must be clades of one tree, so every
+  pair must be nested or disjoint. Otherwise the window is reported as
+  \code{unavailable\_incompatible\_deletions}.
+\item \emph{Ambiguity.} A dot mask records who lacks sequence at a site, not
+  how many events removed it. If a mask equals the union of other observed
+  masks (for example $A$, $B$ and $A\cup B$), the union may be where two
+  deletions overlap rather than a third, nested deletion. Such windows are
+  reported as \code{unavailable\_ambiguous\_deletions}.
+\item \emph{Identity.} Distinct deletion events with identical carriers are
+  merged into one inferred event, even if they occupy separate intervals of the
+  window.
+\end{itemize}
+\begin{figure}[p]
+\centering
+\begin{tikzpicture}[
+  C/.style={draw=black!35,fill=white},
+  D/.style={draw=black!35,fill=orange!75!black},
+  M/.style={draw=black!35,fill=black!25}]
+\begin{scope}[shift={(0.0,0.0)}]
+\node[anchor=south west,font=\small\bfseries] at (0,0.1) {(a) One deletion};
+\foreach \x/\s in {0/C,1/C,2/C,3/D,4/D,5/D,6/D,7/C,8/C,9/C} \draw[\s] (\x*0.45,-1*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-1*0.38+0.19) {$s_1$};
+\foreach \x/\s in {0/C,1/C,2/C,3/D,4/D,5/D,6/D,7/C,8/C,9/C} \draw[\s] (\x*0.45,-2*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-2*0.38+0.19) {$s_2$};
+\foreach \x/\s in {0/C,1/C,2/C,3/C,4/C,5/C,6/C,7/C,8/C,9/C} \draw[\s] (\x*0.45,-3*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-3*0.38+0.19) {$s_3$};
+\foreach \x/\s in {0/C,1/C,2/C,3/C,4/C,5/C,6/C,7/C,8/C,9/C} \draw[\s] (\x*0.45,-4*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-4*0.38+0.19) {$s_4$};
+\foreach \x/\s in {0/C,1/C,2/C,3/C,4/C,5/C,6/C,7/C,8/C,9/C} \draw[\s] (\x*0.45,-5*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-5*0.38+0.19) {$s_5$};
+\foreach \x/\s in {0/C,1/C,2/C,3/C,4/C,5/C,6/C,7/C,8/C,9/C} \draw[\s] (\x*0.45,-6*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-6*0.38+0.19) {$s_6$};
+\node[anchor=north west,font=\scriptsize\ttfamily] at (0,-2.35) {analytic\_deletion\_window};
+\end{scope}
+\begin{scope}[shift={(7.2,0.0)}]
+\node[anchor=south west,font=\small\bfseries] at (0,0.1) {(b) Nested deletions};
+\foreach \x/\s in {0/C,1/D,2/D,3/D,4/D,5/D,6/D,7/D,8/C,9/C} \draw[\s] (\x*0.45,-1*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-1*0.38+0.19) {$s_1$};
+\foreach \x/\s in {0/C,1/C,2/C,3/D,4/D,5/D,6/C,7/C,8/C,9/C} \draw[\s] (\x*0.45,-2*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-2*0.38+0.19) {$s_2$};
+\foreach \x/\s in {0/C,1/C,2/C,3/D,4/D,5/D,6/C,7/C,8/C,9/C} \draw[\s] (\x*0.45,-3*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-3*0.38+0.19) {$s_3$};
+\foreach \x/\s in {0/C,1/C,2/C,3/C,4/C,5/C,6/C,7/C,8/C,9/C} \draw[\s] (\x*0.45,-4*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-4*0.38+0.19) {$s_4$};
+\foreach \x/\s in {0/C,1/C,2/C,3/C,4/C,5/C,6/C,7/C,8/C,9/C} \draw[\s] (\x*0.45,-5*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-5*0.38+0.19) {$s_5$};
+\foreach \x/\s in {0/C,1/C,2/C,3/C,4/C,5/C,6/C,7/C,8/C,9/C} \draw[\s] (\x*0.45,-6*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-6*0.38+0.19) {$s_6$};
+\node[anchor=north west,font=\scriptsize\ttfamily] at (0,-2.35) {analytic\_deletion\_window};
+\end{scope}
+\begin{scope}[shift={(0.0,-3.9)}]
+\node[anchor=south west,font=\small\bfseries] at (0,0.1) {(c) Disjoint deletions};
+\foreach \x/\s in {0/C,1/D,2/D,3/D,4/C,5/C,6/C,7/C,8/C,9/C} \draw[\s] (\x*0.45,-1*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-1*0.38+0.19) {$s_1$};
+\foreach \x/\s in {0/C,1/D,2/D,3/D,4/C,5/C,6/C,7/C,8/C,9/C} \draw[\s] (\x*0.45,-2*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-2*0.38+0.19) {$s_2$};
+\foreach \x/\s in {0/C,1/C,2/C,3/C,4/C,5/C,6/C,7/C,8/C,9/C} \draw[\s] (\x*0.45,-3*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-3*0.38+0.19) {$s_3$};
+\foreach \x/\s in {0/C,1/C,2/C,3/C,4/C,5/D,6/D,7/D,8/C,9/C} \draw[\s] (\x*0.45,-4*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-4*0.38+0.19) {$s_4$};
+\foreach \x/\s in {0/C,1/C,2/C,3/C,4/C,5/D,6/D,7/D,8/C,9/C} \draw[\s] (\x*0.45,-5*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-5*0.38+0.19) {$s_5$};
+\foreach \x/\s in {0/C,1/C,2/C,3/C,4/C,5/C,6/C,7/C,8/C,9/C} \draw[\s] (\x*0.45,-6*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-6*0.38+0.19) {$s_6$};
+\node[anchor=north west,font=\scriptsize\ttfamily] at (0,-2.35) {analytic\_deletion\_window};
+\end{scope}
+\begin{scope}[shift={(7.2,-3.9)}]
+\node[anchor=south west,font=\small\bfseries] at (0,0.1) {(d) Deletion with \texttt{N}};
+\foreach \x/\s in {0/C,1/C,2/C,3/D,4/D,5/D,6/D,7/C,8/C,9/C} \draw[\s] (\x*0.45,-1*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-1*0.38+0.19) {$s_1$};
+\foreach \x/\s in {0/C,1/C,2/C,3/D,4/D,5/D,6/D,7/C,8/C,9/C} \draw[\s] (\x*0.45,-2*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-2*0.38+0.19) {$s_2$};
+\foreach \x/\s in {0/C,1/C,2/C,3/C,4/C,5/C,6/C,7/C,8/C,9/C} \draw[\s] (\x*0.45,-3*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-3*0.38+0.19) {$s_3$};
+\foreach \x/\s in {0/C,1/C,2/C,3/C,4/C,5/C,6/C,7/C,8/C,9/C} \draw[\s] (\x*0.45,-4*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-4*0.38+0.19) {$s_4$};
+\foreach \x/\s in {0/C,1/M,2/C,3/C,4/M,5/C,6/C,7/C,8/M,9/C} \draw[\s] (\x*0.45,-5*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-5*0.38+0.19) {$s_5$};
+\foreach \x/\s in {0/M,1/M,2/M,3/M,4/M,5/M,6/M,7/M,8/M,9/M} \draw[\s] (\x*0.45,-6*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-6*0.38+0.19) {$s_6$};
+\node[anchor=north west,font=\scriptsize\ttfamily] at (0,-2.35) {analytic\_deletion\_window};
+\end{scope}
+\begin{scope}[shift={(0.0,-7.8)}]
+\node[anchor=south west,font=\small\bfseries] at (0,0.1) {(e) Incompatible};
+\foreach \x/\s in {0/C,1/D,2/D,3/D,4/C,5/C,6/C,7/C,8/C,9/C} \draw[\s] (\x*0.45,-1*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-1*0.38+0.19) {$s_1$};
+\foreach \x/\s in {0/C,1/D,2/D,3/D,4/C,5/D,6/D,7/D,8/C,9/C} \draw[\s] (\x*0.45,-2*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-2*0.38+0.19) {$s_2$};
+\foreach \x/\s in {0/C,1/C,2/C,3/C,4/C,5/D,6/D,7/D,8/C,9/C} \draw[\s] (\x*0.45,-3*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-3*0.38+0.19) {$s_3$};
+\foreach \x/\s in {0/C,1/C,2/C,3/C,4/C,5/C,6/C,7/C,8/C,9/C} \draw[\s] (\x*0.45,-4*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-4*0.38+0.19) {$s_4$};
+\foreach \x/\s in {0/C,1/C,2/C,3/C,4/C,5/C,6/C,7/C,8/C,9/C} \draw[\s] (\x*0.45,-5*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-5*0.38+0.19) {$s_5$};
+\foreach \x/\s in {0/C,1/C,2/C,3/C,4/C,5/C,6/C,7/C,8/C,9/C} \draw[\s] (\x*0.45,-6*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-6*0.38+0.19) {$s_6$};
+\node[anchor=north west,font=\scriptsize\ttfamily] at (0,-2.35) {unavailable\_incompatible\_deletions};
+\end{scope}
+\begin{scope}[shift={(7.2,-7.8)}]
+\node[anchor=south west,font=\small\bfseries] at (0,0.1) {(f) Ambiguous};
+\foreach \x/\s in {0/C,1/D,2/D,3/D,4/D,5/C,6/C,7/C,8/C,9/C} \draw[\s] (\x*0.45,-1*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-1*0.38+0.19) {$s_1$};
+\foreach \x/\s in {0/C,1/C,2/C,3/D,4/D,5/D,6/D,7/D,8/C,9/C} \draw[\s] (\x*0.45,-2*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-2*0.38+0.19) {$s_2$};
+\foreach \x/\s in {0/C,1/C,2/C,3/C,4/C,5/C,6/C,7/C,8/C,9/C} \draw[\s] (\x*0.45,-3*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-3*0.38+0.19) {$s_3$};
+\foreach \x/\s in {0/C,1/C,2/C,3/C,4/C,5/C,6/C,7/C,8/C,9/C} \draw[\s] (\x*0.45,-4*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-4*0.38+0.19) {$s_4$};
+\foreach \x/\s in {0/C,1/C,2/C,3/C,4/C,5/C,6/C,7/C,8/C,9/C} \draw[\s] (\x*0.45,-5*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-5*0.38+0.19) {$s_5$};
+\foreach \x/\s in {0/C,1/C,2/C,3/C,4/C,5/C,6/C,7/C,8/C,9/C} \draw[\s] (\x*0.45,-6*0.38) rectangle ++(0.45,0.38);
+\node[anchor=east,font=\scriptsize] at (0,-6*0.38+0.19) {$s_6$};
+\node[anchor=north west,font=\scriptsize\ttfamily] at (0,-2.35) {unavailable\_ambiguous\_deletions};
+\end{scope}
+\begin{scope}[shift={(0,-11.9)}]
+\draw[C] (0,0) rectangle ++(0.45,0.38); \node[anchor=west,font=\small] at (0.55,0.19) {called base};
+\draw[D] (3.2,0) rectangle ++(0.45,0.38); \node[anchor=west,font=\small] at (3.75,0.19) {dot (structural absence)};
+\draw[M] (8.6,0) rectangle ++(0.45,0.38); \node[anchor=west,font=\small] at (9.15,0.19) {\texttt{N} (ordinary missing)};
+\end{scope}
+\end{tikzpicture}
+\caption{\textbf{Dot masks and how a window is classified.} Each panel is one
+window: rows are samples $s_1,\dots,s_6$, columns are sites, and the label
+under each panel is the method ARGprep reports for it (checked by running the
+classifier on these masks). The carriers of each distinct dot mask are taken
+to be one deletion.
+(a) One deletion with carriers $\{s_1,s_2\}$; every site of the window,
+including those outside the deletion, is conditioned on it.
+(b) Nested deletions $\{s_1\}\subset\{s_1,s_2,s_3\}$: two clades of one tree.
+(c) Disjoint deletions $\{s_1,s_2\}$ and $\{s_4,s_5\}$.
+(d) One deletion with \texttt{N}s: $s_5$ has scattered \texttt{N}s, which
+split the sites into several called-set types; $s_6$ is \texttt{N} throughout
+and is dropped from the window.
+(e) Carrier sets $\{s_1,s_2\}$ and $\{s_2,s_3\}$ overlap without nesting, so
+they cannot both be clades of one tree.
+(f) Masks $\{s_1\}$, $\{s_1,s_2\}$ and $\{s_2\}$: the middle mask is the union
+of the other two and may be where two deletions overlap rather than a third
+event, so the number of deletions is not identifiable.}
+\label{fig:masks}
+\end{figure}
+
+Figure~\ref{fig:masks} illustrates each case. Practical limits are 40 haplotypes, 4 deletions, 8 site types and
+$3\times10^6$ coalescent states (Section~\ref{sec:recursion}).
+
+\section{Unbiased estimators under the conditioned model}
+
+Define, for each type $t$, the branch-length rewards
+\[
+G_t=\sum_e\ell_e\,\mathbf 1[0<i_t(e)<n_t],\qquad
+P_t=\sum_e\ell_e\,p_{n_t}(i_t(e)),\qquad
+P^{(2)}_t=\sum_e\ell_e\,p_{n_t}(i_t(e))^2,
+\]
+and their conditioned expectations per unit $\theta$:
+$g_t=\Edel[G_t]/2$, $q_t=\Edel[P_t]/2$. Given $\mathcal T$, a type-$t$ site has
+expected segregating indicator $\theta G_t/2$ and expected pairwise difference
+$\theta P_t/2$. With
+\[
+G=\sum_t L_t\,g_t,\qquad Q=\sum_t L_t\,q_t,
+\]
+the window reports
+\begin{equation}
+\hat\theta_W=\frac{S}{G},\qquad \hat\pi=\frac{\Pi}{Q},
+\label{eq:estimators}
+\end{equation}
+which are unbiased, $\Edel[\hat\theta_W]=\Edel[\hat\pi]=\theta$. This is the
+preprint's second (renormalization) adjustment, applied to the whole window
+with site-specific called sets. Without deletions, $g_t=a_{n_t}$ and $q_t=1$,
+and \eqref{eq:estimators} is the Ferretti et al.\ pair of estimators.
+
+\section{Null variance of the contrast and Tajima's \texorpdfstring{$D$}{D}}
+
+\subsection{The contrast}
+
+Let
+\[
+U=L(\hat\pi-\hat\theta_W)=\sum_{\text{SNPs}}w_x(i),\qquad
+w_x(i)=L\left(\frac{p_{n_x}(i)}{Q}-\frac1G\right).
+\]
+By construction $\Edel[U]=0$.
+
+\begin{proposition}[Variance of the conditioned contrast]
+Let $A(\mathcal T)=\sum_x\sum_e\ell_e\,w_x(i_{t(x)}(e))$ and
+$B(\mathcal T)=\sum_x\sum_e\ell_e\,w_x(i_{t(x)}(e))^2$, with both inner sums
+over branches with $0<i<n_x$. Then
+\begin{equation}
+\Vdel(U)=a\,\theta+b\,\theta^2,\qquad
+a=\tfrac12\,\Edel[B],\qquad b=\tfrac14\,\Edel[A^2].
+\label{eq:variance}
+\end{equation}
+\end{proposition}
+
+\begin{proof}
+Given $\mathcal T$, the numbers of mutations $N_{xe}$ on each branch at each
+site are independent Poisson variables with means $\theta\ell_e/2$, and
+$U=\sum_{x,e}N_{xe}w_x(i_e)$. Hence
+$\ev[U\mid\mathcal T]=\tfrac\theta2A$ and $\Var(U\mid\mathcal
+T)=\tfrac\theta2B$. By the law of total variance under the conditioned
+measure, $\Vdel(U)=\tfrac\theta2\Edel[B]+\tfrac{\theta^2}4\Vdel(A)$, and
+$\Vdel(A)=\Edel[A^2]$ because $\Edel[A]=\tfrac2\theta\Edel[U]=0$.
+\end{proof}
+
+Both coefficients are linear or quadratic in the rewards, so they need only
+first moments of $(G_t,P_t,P^{(2)}_t)$ and second moments of $(G_t,P_t)$:
+\begin{align}
+a&=\frac{L^2}{2}\sum_t L_t\left(\frac{\Edel[P^{(2)}_t]}{Q^2}
+  -\frac{2\,\Edel[P_t]}{QG}+\frac{\Edel[G_t]}{G^2}\right),\label{eq:a}\\
+b&=\frac14\,c^{\mathsf T}\,\Sigma\,c,\qquad
+c_{t,G}=-\frac{L\,L_t}{G},\quad c_{t,P}=\frac{L\,L_t}{Q},\label{eq:b}
+\end{align}
+where $\Sigma$ is the matrix of conditioned second moments
+$\Edel[R_{t,r}R_{s,r'}]$ for $R\in\{G,P\}$.
+
+\subsection{Estimating \texorpdfstring{$\theta^2$}{theta squared} and defining \texorpdfstring{$D$}{D}}
+
+Given $\mathcal T$, $S$ is Poisson with mean $\tfrac\theta2\sum_tL_tG_t$, so
+$\ev[S(S-1)\mid\mathcal T]=\tfrac{\theta^2}{4}(\sum_tL_tG_t)^2$ and
+\begin{equation}
+\widehat{\theta^2}=\frac{S(S-1)}{h},\qquad
+h=\tfrac14\,\Edel\!\left[\Big(\sum_tL_tG_t\Big)^2\right].
+\label{eq:theta2}
+\end{equation}
+The deletion-conditioned Tajima's $D$ is
+\begin{equation}
+D_{\mathrm{del}}=\frac{U}{\sqrt{a\,\hat\theta_W+b\,\widehat{\theta^2}}},
+\label{eq:D}
+\end{equation}
+reported as \code{analytic\_deletion\_window}. When every SNP weight $w_x(i)$
+vanishes (for example, exactly three calls at every site), $U$ and its variance
+are identically zero and $D$ is undefined (\code{NA}); the code tests this
+against a scale-relative threshold so that rounding noise is not reported as a
+value.
+
+\begin{proposition}[Reduction to Ferretti et al.\ 2012]
+With no deletions, \eqref{eq:variance}--\eqref{eq:D} equal
+\eqref{eq:ferretti} and their eq.~16 estimator of $\theta^2$.
+\end{proposition}
+
+\begin{proof}[Sketch]
+Without deletions $Q=L$, $G=\sum_xa_{n_x}$, so $w_x(i)=p_{n_x}(i)-K$. By
+sampling consistency, the expected length of branches with $i$ of the $n_x$
+called descendants is $2/i$, so $\tfrac12\ev[B]=\sum_x\sum_iw_x(i)^2/i$, the
+first term of \eqref{eq:ferretti}. The second term is $\tfrac14\Var(A)$ written
+in terms of the covariances of the per-site branch-length spectra, which is how
+Ferretti et al.\ define $\Cov(\xi_i(x),\xi_j(y))/\theta^2$. The same argument
+applied to $\sum_tL_tG_t$ gives their eq.~16.
+\end{proof}
+
+\subsection{Special case: a block inside one deletion}
+
+When every site of the input lies inside one deletion with the same $n$
+called samples and $d$ carriers (\code{--deletion-block}), there is one site
+type and \eqref{eq:a}--\eqref{eq:D} reduce to
+$\Vdel(U)=a\theta+b\theta^2$ with $w_k=L(p_n(k)/Q-1/G)$. ARGprep reports this
+as \code{analytic\_single\_deletion}, together with the null standard deviation
+of $\hat\pi-\hat\theta_W$, $\sqrt{\Vdel(U)}/L$. For a single deletion these
+conditioned second moments are related to the third moments of the
+unconditioned SFS (Klassmann \& Ferretti 2018); the recursion below computes
+them without going through that route.
+
+\section{Exact recursion for the conditioned moments}
+\label{sec:recursion}
+\label{sec:recursion}
+
+We need $\ev[F_{\mathcal K}]$, $\ev[F_{\mathcal K}X]$ and
+$\ev[F_{\mathcal K}XX^{\mathsf T}]$ for $F_{\mathcal K}=\prod_{k=1}^KF_k$ and
+$X$ the vector of rewards $(G_t,P_t,P^{(2)}_t)_t$; then
+$\Edel[X]=\ev[F_{\mathcal K}X]/\ev[F_{\mathcal K}]$, and likewise for the
+second moments.
+
+\paragraph{States.} Samples with the same deletion memberships and the same
+memberships in the called sets $A_t$ form a \emph{cell}; rewards and
+conditioning depend on a lineage only through its count of descendants in each
+cell. A state is the multiset of lineage count vectors. At a state $s$ with $m$
+lineages, during the holding time $T\sim\mathrm{Exp}\big(\binom m2\big)$:
+\begin{itemize}
+\item the reward rate is $x(s)=\sum_{\text{lineages}}r(\text{lineage})$, where
+  a lineage with $i_t$ called descendants of type $t$ contributes
+  $(1,p_{n_t}(i_t),p_{n_t}(i_t)^2)$ to type $t$ when $0<i_t<n_t$;
+\item $f_k(s)=1$ if some lineage has exactly the carriers of deletion $k$ as
+  descendants, and $0$ otherwise, so $F_k=\int f_k\,dt$.
+\end{itemize}
+The next state is obtained by merging a uniformly random pair of lineages.
+
+\paragraph{Recursion.} Write $F'_k$ and $X'$ for the contributions after
+leaving $s$; they are independent of $T$. For a subset $\mathcal S$ of
+deletions,
+\[
+\prod_{k\in\mathcal S}(F'_k+f_kT)=\sum_{\mathcal U\subseteq\mathcal S}
+\Big(\prod_{k\in\mathcal U}f_k\Big)T^{|\mathcal U|}\,F'_{\mathcal S\setminus\mathcal U},
+\]
+and with $\mu_j=\ev[T^j]=j!/\binom m2^{\,j}$ and $\ev'$ the expectation over the
+next state,
+\begin{align*}
+\ev_s[F_{\mathcal S}]&=\sum_{\mathcal U}f_{\mathcal U}\,\mu_u\,\ev'[F'_{\mathcal R}],\\
+\ev_s[F_{\mathcal S}X]&=\sum_{\mathcal U}f_{\mathcal U}\big(\mu_u\,\ev'[F'_{\mathcal R}X']
+  +\mu_{u+1}\,\ev'[F'_{\mathcal R}]\,x\big),\\
+\ev_s[F_{\mathcal S}XX^{\mathsf T}]&=\sum_{\mathcal U}f_{\mathcal U}\big(
+  \mu_u\,\ev'[F'_{\mathcal R}X'X'^{\mathsf T}]
+  +\mu_{u+1}\big(x\,\ev'[F'_{\mathcal R}X']^{\mathsf T}+\ev'[F'_{\mathcal R}X']\,x^{\mathsf T}\big)
+  +\mu_{u+2}\,\ev'[F'_{\mathcal R}]\,xx^{\mathsf T}\big),
+\end{align*}
+where $\mathcal R=\mathcal S\setminus\mathcal U$, $u=|\mathcal U|$ and
+$f_{\mathcal U}=\prod_{k\in\mathcal U}f_k(s)$. At the root (one lineage),
+$\ev[F_\emptyset]=1$ and every other moment is zero.
+
+\begin{lemma}[Pruning]
+If a merge produces a lineage holding some, but not all, carriers of deletion
+$k$ together with a non-carrier, the history can be dropped without changing
+$\ev[F_{\mathcal K}\,\cdot\,]$ at the initial state.
+\end{lemma}
+
+\begin{proof}
+After such a merge $C_k$ can never be a clade, so $F_k=0$ on every completion.
+Before the merge, the carriers of $k$ never formed a single lineage, so
+$f_k=0$ at every earlier state and $k$ cannot have been placed in any
+$\mathcal U$. Hence $k\in\mathcal R$ in every term that depends on the pruned
+history, and those terms carry the factor $F'_k=0$. Conversely, once $f_k=1$
+the carriers of $k$ form one lineage, and no later merge can split them.
+\end{proof}
+
+\paragraph{Computation.} States are enumerated level by level (by number of
+lineages), with merge multiplicities stored as sparse transition matrices.
+Moments are then accumulated from the root back to the initial state, keeping
+two levels in memory. Results are cached by window structure, so windows with
+the same cells, deletions and site types reuse one computation. On one core at
+40 haplotypes, a single deletion takes 8--19\,s and under 0.4\,GB; two nested
+or disjoint deletions take about 10--65\,s and up to 1.3\,GB.
+
+\section{Per-site corrections where the window model does not apply}
+\label{sec:per-site}
+
+For windows without dots, or whose dots the model cannot handle, each site is
+corrected on its own: a site with $n_x$ calls and $d_x$ dots uses the
+deletion-interior spectrum for a sample of $n_x+d_x$ with $d_x$ carriers,
+\[
+\frac{\ev[\xi_k]}{\theta}=\frac1k-\frac{d_x}{2}\big(\beta_{N}(k)-\beta_{N}(k+1)\big),
+\qquad N=n_x+d_x,\ 1\le k<n_x,
+\]
+the preprint's $\xi^{(sd)}_k+\xi^{(en)}_{k+i}$ with the $\beta_N(i)$ terms
+cancelled. Then $s_x=\sum_k\ev[\xi_k]/\theta$,
+$q_x=\sum_kp_{n_x}(k)\ev[\xi_k]/\theta$, and $\hat\theta_W=S/\sum_xs_x$,
+$\hat\pi=\Pi/\sum_xq_x$. These estimates are unbiased site by site, but they
+are not conditioned jointly: sites outside the deletion are treated as
+unconditioned, and no variance (hence no $D$) is computed. Adjacent windows can
+therefore use different corrections, which the output column
+\code{tajima\_d\_method} records.
+
+\section{Numerical validation}
+
+All checks are in ARGprep's test suite (\code{tests/}) except the
+flanking-spectrum comparison, which was run once for this note. Monte Carlo
+tests use \code{msprime} coalescent trees, compare means with tolerances of
+five standard errors, and weight each tree by $\prod_kF_k$ (importance
+sampling of \eqref{eq:weight}).
+
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{3.6cm}X>{\raggedright\arraybackslash}p{2.6cm}}
+\toprule
+What & Check & Result\\
+\midrule
+Interior spectrum & Recursion's $g$, $q$ for sites inside one deletion vs the
+preprint's closed form, $(n,d)\in\{(4,1),(6,2),(9,3),(12,5)\}$ & agree to
+$10^{-10}$\\
+Flanking spectrum & Recursion's $g$, $q$ for sites outside one deletion vs
+$\sum_k\xi^{\rm flank}_{k|i}$ and $\sum_kp_n(k)\xi^{\rm flank}_{k|i}$ from the
+preprint, $(n,i)\in\{(4,1),(6,2),(8,3),(10,1),(12,5),(15,7)\}$ & agree to
+$3\times10^{-16}$ (run for this note)\\
+Conditioned moments & All first moments and all second moments
+$\Edel[R R']$ vs 30{,}000 weighted coalescent trees, $n=6$: one deletion;
+nested deletions; disjoint deletions; one deletion with \texttt{N}s &
+within 5 SE\\
+Mean of the contrast & $\Edel[U]=0$ for nested and disjoint deletions &
+exact to $10^{-12}$\\
+Reduction, no deletions & Window machinery vs the Ferretti et al.\
+implementation on a set of sites with \texttt{N}s: $\hat\pi$, $\hat\theta_W$,
+$D$ & agree to $10^{-10}$\\
+Deletion block & $\hat\pi$, $\hat\theta_W$, $D$, null SD vs an earlier,
+separately derived implementation (preprint variance coefficients),
+two configurations & agree to $10^{-7}$\\
+Ferretti: complete data & Variance coefficients vs Tajima's $c_1$, $c_2$,
+$n=4,\dots,15$; $\sum_{ij}\sigma_{ij}=a_2$ (Fu 1995) & agree to $10^{-9}$\\
+Ferretti: special case & $P_{ij}$ vs File S1 eq.~SI-5 ($n_y=n_{xy}$) &
+agree to $10^{-10}$\\
+Ferretti: pair probabilities & $P_{ij}(4,5,2)$ vs 20{,}000 coalescent trees &
+within 5 SE\\
+Ferretti: variance terms & Both terms of \eqref{eq:ferretti} and the
+$\theta^2$ normalizer vs 20{,}000 trees, 4 missing-data patterns & within 5 SE\\
+Ferretti: sampled pairs & 200{,}000 sampled pairs vs exact sum, 60 patterns &
+within 3\%\\
+End to end, complete data & $\hat\pi$, $\hat\theta_W$, $D$ from a VCF vs
+\code{tskit} on an \code{msprime} simulation & agree\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{Application: maize and teosinte chromosome 10}
+\label{sec:chr10}
+
+To see how much the corrections matter on real data, I compared corrected and
+uncorrected estimates on chromosome 10 of 29 genome assemblies (8 maize inbred
+lines, 12 \emph{Zea mays} ssp.\ \emph{mexicana} and 9 ssp.\ \emph{parviglumis}
+haplotypes) aligned to one reference. Sites were called by
+\code{maf\_to\_sites.py} with at most 7 missing samples per site, and
+statistics were computed in non-overlapping 10\,kb windows.
+
+\paragraph{Uncorrected (pixy-style) estimates.} These reimplement the window
+formulas of pixy \cite{Korunes2021, Bailey2025}, as corrected in version
+2.2.2: $\hat\pi=\sum$differences$/\sum$comparisons,
+$\hat\theta_W$ as the per-site sum of $(k-1)/a_{n_x}$ divided by the number
+of sites, and Tajima's $D$ with a single rounded mean sample size in Tajima's
+constants, and alternate alleles fixed among the called samples do not count as
+segregating. (Versions 2.1.0--2.2.1 summed the denominator over
+observed-sample-size classes, which shrinks $|D|$ toward 0 when data are
+missing.) Every missing call is plain missing data, whatever its cause.
+Multiallelic sites are excluded, as in ARGprep. On windows without
+multiallelic sites the reimplementation matches the formulas to $10^{-12}$.
+
+\paragraph{Corrected estimates.} These are the output of
+\code{popgen\_stats.py}: the window model of Sections~\ref{sec:window-model}--\ref{sec:recursion} where the window's
+deletions are compatible, and otherwise the per-site correction of
+Section~\ref{sec:per-site}, with $D$ reported as NA.
+
+\paragraph{Masking misaligned sequence.} A first comparison gave some windows
+$\hat\pi>0.1$. These came from samples whose alignment in that window was
+non-homologous: their mismatch rate to the reference was near the 75\%
+expected between unrelated sequences, while genome-wide identity looked
+normal. Before the comparison shown here, every call of a sample in a window
+where its mismatch rate to the reference exceeded 15\% was set to unknown
+(\texttt{.:N}), and the 7-missing filter was reapplied. This now exists as the
+ARGprep option \code{max\_local\_divergence}. It masked 7.08 million calls in
+1{,}284 windows and removed 1.17 million of 38.3 million sites. Windows with
+$\hat\pi>0.1$ fell from 98 to 3. Windows with fewer than 1{,}000 analysed
+sites were then dropped, leaving 6{,}192 of 7{,}213.
+
+\paragraph{Results.} Figure~\ref{fig:chr10-region} shows a 5\,Mb region and
+Figure~\ref{fig:chr10-scatter} all windows. Table~\ref{tab:chr10} gives median
+ratios of corrected to uncorrected estimates.
+\begin{itemize}
+\item The corrections raise $\hat\pi$ and $\hat\theta_W$ by about 6--7\%
+  overall. The two estimates are highly correlated ($r\ge0.99$).
+\item The increase is larger (17--19\%) in windows where the window model
+  applies than in windows that use the per-site fallback (6--7\%).
+\item Corrected $D$ is defined in only 309 of 6{,}190 windows (5\%). In 5{,}783
+  windows (93\%) two carrier sets overlap without being nested, so no single
+  genealogy can carry them (Figure~\ref{fig:masks}); 47 are ambiguous and 51
+  too complex. Where $D$ is defined it is close to the uncorrected value
+  (median difference 0.001, $r=0.95$), but 30 of the 309 windows differ by more
+  than 0.5 and the largest difference is 1.18.
+\end{itemize}
+
+\begin{table}[tbp]
+\centering
+\small
+\caption{Median ratio of corrected to uncorrected estimates, chromosome 10,
+10\,kb windows with at least 1{,}000 analysed sites, after divergence masking.}
+\label{tab:chr10}
+\begin{tabular}{lrrrr}
+\toprule
+Windows & $n$ & $\hat\pi$ & $\hat\theta_W$ & $D$ defined\\
+\midrule
+All & 6{,}190 & 1.071 & 1.062 & 309\\
+Window model & 309 & 1.171 & 1.195 & 309\\
+Per-site fallback & 5{,}881 & 1.067 & 1.059 & 0\\
+42--47\,Mb region & 444 & 1.036 & 1.040 & 17\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[width=\textwidth]{figures/chr10_region.pdf}
+\caption{Uncorrected (pixy-style, blue) and corrected (orange) $\hat\pi$,
+$\hat\theta_W$ and Tajima's $D$ in 10\,kb windows across chr10:42--47\,Mb.
+Gaps are windows with fewer than 1{,}000 analysed sites. Corrected $D$ is shown
+as points because it is defined in only 17 of 444 windows.}
+\label{fig:chr10-region}
+\end{figure}
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[width=\textwidth]{figures/chr10_scatter.pdf}
+\caption{Corrected against uncorrected estimates for every chr10 window with
+at least 1{,}000 analysed sites. Orange: windows analysed with the window
+model; blue: per-site fallback, where $D$ is NA. The dotted line is $y=x$.
+Axes cover the central 99\% of values.}
+\label{fig:chr10-scatter}
+\end{figure}
+
+\section{Limitations and open checks}
+
+\begin{itemize}
+\item \textbf{Null distribution of $D_{\mathrm{del}}$.} The tests check the
+  moments that enter \eqref{eq:variance} and \eqref{eq:theta2}, so
+  $\Vdel(U)$ is correct for known $\theta$. They do not check the sampling
+  distribution of $D_{\mathrm{del}}$ itself, with $\theta$ and $\theta^2$
+  estimated. A direct check would simulate windows with deletions under the
+  conditioned model and compare the mean and variance of $D_{\mathrm{del}}$
+  with those of classical $D$ under the standard model.
+\item \textbf{Recombination.} The window is assumed non-recombining. With
+  recombination the variance is overestimated, as for classical $D$.
+\item \textbf{Inferring deletions from dot masks.} Overlapping deletions that
+  are not nested make a window incompatible (Figure~\ref{fig:masks}e), and
+  union masks make it ambiguous (Figure~\ref{fig:masks}f). On a real sorghum chromosome processed with an older VCF format,
+  in which every missing call was a dot, most windows fell into these classes.
+  With the current VCFs, which record the cause of each missing call, the
+  maize and teosinte chromosome 10 data of Section~\ref{sec:chr10} still give
+  93\% incompatible 10\,kb windows. Unaligned calls currently count as
+  deletions, and smaller windows would contain fewer carrier sets; both are
+  worth testing.
+\item \textbf{Other SV types.} The recursion conditions on clades and allows
+  any called sets, so inversions and flanking regions (all samples called,
+  conditioned on the SV clade, like the sites outside the deletion in
+  Figure~\ref{fig:masks}a) are already covered in principle. Insertions,
+  where only carriers are called, would need the called set of inside sites to
+  be the carriers rather than the non-carriers (the reverse of the dot rows in
+  Figure~\ref{fig:masks}a); the mathematics is the same, but
+  ARGprep does not represent it.
+\end{itemize}
+
+\begin{thebibliography}{9}
+\bibitem{Bailey2025} Bailey N, Stevison L, Samuk K (2025) Correcting for bias in
+estimates of $\theta_W$ and Tajima's $D$ from missing data in next-generation
+sequencing. \emph{Mol Ecol Resour} 25:e14104.
+
+\bibitem{Baumdicker2022} Baumdicker F, et al.\ (2022) Efficient ancestry and
+mutation simulation with msprime 1.0. \emph{Genetics} 220:iyab229.
+\bibitem{Ferretti2012} Ferretti L, Raineri E, Ramos-Onsins S (2012) Neutrality
+tests for sequences with missing data. \emph{Genetics} 191:1397--1401.
+\bibitem{Ferretti2018} Ferretti L, Klassmann A, Raineri E, Ramos-Onsins SE,
+Wiehe T, Achaz G (2018) The neutral frequency spectrum of linked sites.
+\emph{Theor Popul Biol} 123:70--79.
+\bibitem{Fu1995} Fu YX (1995) Statistical properties of segregating sites.
+\emph{Theor Popul Biol} 48:172--197.
+\bibitem{Klassmann2018} Klassmann A, Ferretti L (2018) The third moments of the
+site frequency spectrum. \emph{Theor Popul Biol} 120:16--28.
+\bibitem{Korunes2021} Korunes KL, Samuk K (2021) pixy: Unbiased estimation of
+nucleotide diversity and divergence in the presence of missing data.
+\emph{Mol Ecol Resour} 21:1359--1368.
+
+\bibitem{RamosOnsins2026} Ramos-Onsins SE, Ross-Ibarra J, C\'aceres M,
+Ferretti L (2026) Bias in diversity estimators and neutrality tests induced by
+neutral polymorphic structural variants. bioRxiv,
+doi:10.64898/2026.02.26.708357.
+\bibitem{Tajima1989} Tajima F (1989) Statistical method for testing the
+neutral mutation hypothesis by DNA polymorphism. \emph{Genetics} 123:585--595.
+\end{thebibliography}
+
+\end{document}

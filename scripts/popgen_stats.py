@@ -9,7 +9,7 @@ import shutil
 import signal
 import subprocess
 import sys
-from collections import Counter
+from collections import Counter, deque
 from pathlib import Path
 
 import numpy as np
@@ -18,10 +18,14 @@ if __package__:
     from .deletion_sfs import expected, pairwise
     from .deletion_window import MAX_WINDOW_HAPLOTYPES, block_statistics, deletion_window
     from .ferretti_variance import tajima_d as ferretti_tajima_d
+    from .linked_deletion import (GeneticMap, LinkageModel, absent_expected,
+                                  estimate_cover_rate, harmonic)
 else:
     from deletion_sfs import expected, pairwise
     from deletion_window import MAX_WINDOW_HAPLOTYPES, block_statistics, deletion_window
     from ferretti_variance import tajima_d as ferretti_tajima_d
+    from linked_deletion import (GeneticMap, LinkageModel, absent_expected,
+                                 estimate_cover_rate, harmonic)
 
 BASES = set("ACGT")
 NUCLEOTIDES = BASES | {"N"}
@@ -446,6 +450,12 @@ class Counts:
         self.variants = Counter()
         self.qc = Counter(dict.fromkeys(QC_KEYS, 0))
         self.patterns = Counter() if track_patterns else None
+        # Linkage model only: summed per-site expectations (g, q) and the number
+        # of sites still waiting for the next deletion to the right.
+        self.seg_expected = 0.0
+        self.pair_expected = 0.0
+        self.pending = 0
+        self.closed = False
 
     def add(self, called, minor, deleted, unknown, mask, skip):
         self.qc["vcf_sites"] += 1
@@ -473,11 +483,17 @@ def classify(counts):
     return called, min(counts.values()) if len(counts) == 2 else 0, None
 
 
-def diversity_stats(counts):
+LINKAGE_METHODS = {"classical", "ferretti_2012", "ferretti_2012_sampled_pairs"}
+
+
+def diversity_stats(counts, linkage=False):
     """Per-base pi, theta_W, and Tajima's D for one window, or None if it is empty.
 
-    Sites in a window are taken to share one genealogy, so a window with dots is
-    analyzed conditionally on its deletions at every site.
+    By default, sites in a window are taken to share one genealogy, so a window
+    with dots is analyzed conditionally on its deletions at every site. With
+    `linkage`, each site was instead conditioned on its nearest deletion at its
+    map distance (see linked_deletion.py), and D uses the Ferretti et al. (2012)
+    variance with the corrected theta_W.
     """
     coverage, variants = counts.coverage, counts.variants
     sites = sum(coverage.values())
@@ -485,11 +501,37 @@ def diversity_stats(counts):
         return None
     segregating = sum(variants.values())
     pi_sum = math.fsum(count * pairwise(n, k) for (n, k), count in variants.items())
+    mean_called = sum(n * count for (n, _), count in coverage.items()) / sites
+    if linkage:
+        big_g, big_q = counts.seg_expected, counts.pair_expected
+        if linkage == "absence":
+            # Sites also had no other deletion over them: estimate the cover rate
+            # from this window's share of sites without dots, then add each
+            # site's first-order decrement, which depends only on its call count.
+            no_dots = sum(count for (_, deleted), count in coverage.items() if not deleted)
+            visible = round(sum((n + deleted) * count
+                                for (n, deleted), count in coverage.items()) / sites)
+            cover_rate = estimate_cover_rate(no_dots / sites, visible)
+            for (n, _), count in coverage.items():
+                g_abs, q_abs = absent_expected(n, round(cover_rate, 6))
+                big_g += count * (g_abs - harmonic(n))
+                big_q += count * (q_abs - 1.0)
+        pi = pi_sum / big_q
+        theta = segregating / big_g
+        if counts.patterns is None:
+            d, method = None, "unavailable_too_many_missing_patterns"
+        else:
+            d, method = ferretti_tajima_d(sites * (pi - theta), segregating, counts.patterns,
+                                          theta=theta if segregating else None)
+            if method in LINKAGE_METHODS:
+                method = "linkage_" + method
+        return dict(analyzed_sites=sites, segregating_sites=segregating, pi=pi, theta_w=theta,
+                    pi_minus_theta_w=pi - theta, tajima_d=d, tajima_d_method=method,
+                    mean_called=mean_called)
     # Equation (16) renormalization, summed across site-specific null spectra.
     denominators = [(count, *expected(n, deleted)) for (n, deleted), count in coverage.items()]
     pi = pi_sum / math.fsum(count * pair for count, _, pair in denominators)
     theta = segregating / math.fsum(count * seg for count, seg, _ in denominators)
-    mean_called = sum(n * count for (n, _), count in coverage.items()) / sites
     has_dots = any(deleted for _, deleted in coverage)
     if counts.patterns is None:
         d, method = None, "unavailable_too_many_missing_patterns"
@@ -506,13 +548,85 @@ def diversity_stats(counts):
                 mean_called=mean_called)
 
 
-def window_row(key, size, counts):
+def window_row(key, size, counts, linkage=False):
     chrom, index = key
     row = dict(chrom=chrom, start=index * size + 1, end=(index + 1) * size)
-    stats = diversity_stats(counts) or dict(tajima_d_method="no_sites")
+    stats = diversity_stats(counts, linkage) or dict(tajima_d_method="no_sites")
     row.update({column: stats.get(column) for column in WINDOW_STATS})
     row.update({column: counts.qc[column] for column in WINDOW_QC})
     return row
+
+
+class LinkedWindows:
+    """Windows whose sites are conditioned on their nearest deletion by map distance.
+
+    A site without dots needs the nearest deletion on each side, so it waits
+    until the next site with dots arrives, or until it is farther from the
+    current position than the decay table reaches (any later deletion is then
+    irrelevant). Windows are reported once closed and fully resolved.
+    """
+
+    def __init__(self, model, size):
+        self.model, self.size = model, size
+        self.open = deque()  # (window key, Counts)
+        self.rows = []
+        self.pending = deque()  # (Counts, cM, mask)
+        self.left = None  # (cM, mask) of the last site with dots
+        self.chrom = None
+
+    def _resolve(self, right, limit=None):
+        while self.pending:
+            counts, cm, mask = self.pending[0]
+            if limit is not None and self.model.rho(cm, limit) < self.model.rho_max:
+                break
+            self.pending.popleft()
+            seg, pair = self.model.site(cm, mask, self.left, right)
+            counts.seg_expected += seg
+            counts.pair_expected += pair
+            counts.pending -= 1
+
+    def _flush(self):
+        while self.open and self.open[0][1].closed and not self.open[0][1].pending:
+            key, counts = self.open.popleft()
+            self.rows.append(window_row(key, self.size, counts,
+                                        linkage="absence" if self.model.absence else True))
+
+    def new_window(self, key):
+        if self.open:
+            self.open[-1][1].closed = True
+        counts = Counts()
+        self.open.append((key, counts))
+        self._flush()
+        return counts
+
+    def add_site(self, counts, chrom, pos, called, deleted, mask, skip):
+        if chrom != self.chrom:
+            self._resolve(None)
+            self.left, self.chrom = None, chrom
+            self.model.map.check(chrom)
+        cm = self.model.map.cm(chrom, pos)
+        if deleted:
+            right = (cm, mask)
+            self._resolve(right)
+            self.left = right
+            if not skip:
+                seg, pair = expected(called, deleted)
+                counts.seg_expected += seg
+                counts.pair_expected += pair
+        else:
+            # Sites too far left of here for any later deletion to matter.
+            self._resolve(None, limit=cm)
+            if not skip:
+                self.pending.append((counts, cm, mask))
+                counts.pending += 1
+        self._flush()
+
+    def finish(self):
+        self._resolve(None)
+        if self.open:
+            self.open[-1][1].closed = True
+        self._flush()
+        return self.rows
 
 
 def unsorted_window_vcf(chrom, pos):
@@ -520,7 +634,7 @@ def unsorted_window_vcf(chrom, pos):
 
 
 def tally(path, states, *, deletion_block=False, window=None, unaligned_as_missing=False,
-          fasta=False):
+          fasta=False, linkage=None):
     """Return (block counts or None, spectrum, contigs in order, window rows) for one input."""
     block = Counts(track_patterns=False) if deletion_block else None
     unpolarized = 0
@@ -528,6 +642,7 @@ def tally(path, states, *, deletion_block=False, window=None, unaligned_as_missi
     contigs = []
     rows = []
     current = win = last = None
+    linked = LinkedWindows(linkage, window) if linkage is not None and window else None
     if fasta:
         records = read_fasta(path)
         if deletion_block:
@@ -548,10 +663,16 @@ def tally(path, states, *, deletion_block=False, window=None, unaligned_as_missi
             last = key
             window_key = chrom, (pos - 1) // window
             if window_key != current:
-                if win is not None:
-                    rows.append(window_row(current, window, win))
-                current, win = window_key, Counts()
+                if linked is not None:
+                    win = linked.new_window(window_key)
+                else:
+                    if win is not None:
+                        rows.append(window_row(current, window, win))
+                    win = Counts()
+                current = window_key
             win.add(called, minor, deleted, unknown, mask, skip)
+            if linked is not None:
+                linked.add_site(win, chrom, pos, called, deleted, mask, skip)
         if block is not None:
             block.add(called, minor, deleted, unknown, mask, skip)
         if skip:
@@ -567,7 +688,9 @@ def tally(path, states, *, deletion_block=False, window=None, unaligned_as_missi
         if counts.keys() - {ancestral, derived}:
             raise ValueError(f"{key[0]}:{key[1]}: observed alleles disagree with polarization")
         spectrum[called, counts[derived]] += 1
-    if win is not None:
+    if linked is not None:
+        rows = linked.finish()
+    elif win is not None:
         rows.append(window_row(current, window, win))
     return block, spectrum, list(dict.fromkeys(contigs)), rows, unpolarized
 
@@ -589,17 +712,18 @@ def block_summary(block):
 
 
 def _tally_worker(task):
-    index, path, ancestral, deletion_block, window, unaligned_as_missing, fasta = task
+    index, path, ancestral, deletion_block, window, unaligned_as_missing, fasta, linkage = task
     states = IndexedAncestralStates(ancestral) if ancestral is not None else None
     result = tally(path, states, deletion_block=deletion_block, window=window,
-                   unaligned_as_missing=unaligned_as_missing, fasta=fasta)
+                   unaligned_as_missing=unaligned_as_missing, fasta=fasta, linkage=linkage)
     if states is not None:
         states.finish()
     return index, path, result
 
 
 def summarize_files(paths, ancestral=None, *, jobs=1, deletion_block=False, window=None,
-                    unaligned_as_missing=False, fasta=False):
+                    unaligned_as_missing=False, fasta=False, genetic_map=None, ne=None,
+                    absence=True):
     """Process VCFs (or aligned FASTAs) that cover disjoint contigs, optionally in parallel.
 
     Returns (summary, spectrum, window rows); rows follow the order of `paths`.
@@ -624,20 +748,31 @@ def summarize_files(paths, ancestral=None, *, jobs=1, deletion_block=False, wind
     for path in paths[1:]:
         if read_samples(path) != samples:
             raise ValueError(f"{path}: sample names differ from {paths[0]}")
+    linkage = None
+    if genetic_map is not None:
+        if deletion_block:
+            raise ValueError("a genetic map does not apply to --deletion-block")
+        if ne is None:
+            raise ValueError("--ne is required with --genetic-map or --cm-per-mb")
+        linkage = LinkageModel(genetic_map, ne, len(samples), absence=absence)
+    elif ne is not None:
+        raise ValueError("--ne needs --genetic-map or --cm-per-mb")
 
     parallel = jobs > 1 and len(paths) > 1
     if parallel and ancestral is not None and not has_tabix_index(ancestral):
         raise ValueError("--jobs with --ancestral needs a bgzip-compressed, tab-separated table "
                          "indexed with: tabix -s1 -b2 -e2 -S1 TABLE.gz")
     if parallel:
-        tasks = [(index, path, ancestral, deletion_block, window, unaligned_as_missing, fasta)
+        tasks = [(index, path, ancestral, deletion_block, window, unaligned_as_missing, fasta,
+                  linkage)
                  for index, path in enumerate(paths)]
         with multiprocessing.get_context("fork").Pool(min(jobs, len(paths))) as pool:
             results = list(pool.imap_unordered(_tally_worker, tasks))
     else:
         states = open_ancestral(ancestral) if ancestral is not None else None
         results = [(index, path, tally(path, states, deletion_block=deletion_block, window=window,
-                                       unaligned_as_missing=unaligned_as_missing, fasta=fasta))
+                                       unaligned_as_missing=unaligned_as_missing, fasta=fasta,
+                                       linkage=linkage))
                    for index, path in enumerate(paths)]
         if states is not None:
             states.finish()
@@ -731,6 +866,18 @@ def main():
                         help="Treat unaligned calls and unannotated dots as ordinary missingness. "
                              "By default they are grouped with alignment gaps. "
                              "Unknown and masked calls are always ordinary missingness.")
+    linkage_group = parser.add_mutually_exclusive_group()
+    linkage_group.add_argument("--genetic-map", type=Path, metavar="TABLE",
+                               help="Condition each site on its nearest deletion with linkage that "
+                                    "decays with genetic distance, instead of assuming each window "
+                                    "is one non-recombining genealogy. TABLE (plain or gzip) has "
+                                    "whitespace-separated chrom, position (bp) and cumulative cM. "
+                                    "Requires --ne. See docs/popgen_stats.md.")
+    linkage_group.add_argument("--cm-per-mb", type=float, metavar="RATE",
+                               help="As --genetic-map, with one constant recombination rate in cM/Mb.")
+    parser.add_argument("--ne", type=float,
+                        help="Diploid effective population size for converting genetic distance "
+                             "to rho = 4 Ne r (with --genetic-map or --cm-per-mb).")
     args = parser.parse_args()
     if args.window is None and not args.deletion_block:
         parser.error("--window is required (or use --deletion-block)")
@@ -756,11 +903,15 @@ def main():
         for path in outputs:
             if path.exists() or path.is_symlink():
                 raise ValueError(f"output already exists: {path}")
+        genetic_map = None
+        if args.genetic_map is not None or args.cm_per_mb is not None:
+            genetic_map = GeneticMap(args.genetic_map, args.cm_per_mb)
         summary, spectrum, rows = summarize_files(args.inputs, args.ancestral, jobs=args.jobs,
                                                   deletion_block=args.deletion_block,
                                                   window=args.window,
                                                   unaligned_as_missing=args.unaligned_as_missing,
-                                                  fasta=args.fasta)
+                                                  fasta=args.fasta, genetic_map=genetic_map,
+                                                  ne=args.ne)
         if not spectrum:
             raise ValueError("no sites eligible for the SFS")
         target = args.n if args.n is not None else min(n for n, _ in spectrum)

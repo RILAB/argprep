@@ -230,10 +230,13 @@ def variance_terms(patterns, **pair_options):
     return sum_a, single, pair_total, covariance_total, sampled
 
 
-def tajima_d(contrast, segregating, patterns):
+def tajima_d(contrast, segregating, patterns, theta=None):
     """Return (D, method) for the contrast U = L*(pi_hat - theta_W_hat).
 
     `patterns` counts analyzed sites by called-sample mask; all must have >= 2 calls.
+    With `theta`, the variance uses that estimate of theta instead of Watterson's
+    S / sum_x a_{n_x}, and scales the moment estimate of theta^2 by the same
+    ratio squared (used when theta_W is corrected for linked deletions).
     """
     if not segregating or not patterns:
         return None, "no_segregating_sites" if patterns else "no_sites"
@@ -252,12 +255,23 @@ def tajima_d(contrast, segregating, patterns):
         a2 = math.fsum(1 / i**2 for i in range(1, n))
         c1 = (n + 1) / (3 * (n - 1)) - 1 / a1
         c2 = 2 * (n * n + n + 3) / (9 * n * (n - 1)) - (n + 2) / (a1 * n) + a2 / a1**2
-        variance = c1 / a1 * segregating + c2 / (a1**2 + a2) * segregating * (segregating - 1)
+        if theta is None:
+            variance = (c1 / a1 * segregating
+                        + c2 / (a1**2 + a2) * segregating * (segregating - 1))
+        else:
+            # Same as above with theta = S/a1 and theta^2 = S(S-1)/(a1^2 + a2), rescaled.
+            scale = theta / (segregating / a1)
+            variance = (c1 * theta
+                        + c2 * segregating * (segregating - 1) / (a1**2 + a2) * scale**2)
         method = "classical"
     else:
         sum_a, single, pair_total, covariance_total, sampled = variance_terms(patterns)
-        theta = segregating / sum_a
+        watterson = segregating / sum_a
         theta_squared = segregating * (segregating - 1) / (sum_a**2 + covariance_total)
+        if theta is None:
+            theta = watterson
+        else:
+            theta_squared *= (theta / watterson) ** 2
         variance = theta * single + theta_squared * pair_total
         method = "ferretti_2012_sampled_pairs" if sampled else "ferretti_2012"
     if not variance > 0:

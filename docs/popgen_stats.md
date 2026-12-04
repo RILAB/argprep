@@ -78,6 +78,39 @@ deletions, and 8 distinct called-sample patterns; otherwise $D$ is `NA`, with th
 reason in `tajima_d_method`, and $\hat\pi$ and $\hat\theta_W$ fall back to per-site
 corrections that are not conditioned on the window's deletions.
 
+### Deletions with recombination (`--genetic-map` / `--cm-per-mb`)
+
+The window model above assumes that every site in a window shares one
+genealogy with its deletions. Where linkage disequilibrium decays within a
+window, as in maize and teosinte, that over-corrects sites far from a
+deletion. With `--genetic-map TABLE` or `--cm-per-mb RATE`, plus `--ne`, each
+site is instead conditioned only on its own deletion, or on the nearest one at
+its genetic distance:
+
+- a site with dots uses the fully linked spectrum inside its deletion, as in
+  the per-site correction;
+- any other site uses the spectrum of a site linked to the nearest site with
+  dots (left or right, by genetic distance, across window edges), interpolated
+  between full linkage and no linkage with a decay factor that depends on
+  $\rho = 4N_e r$;
+- Tajima's $D$ is $\hat\pi-\hat\theta_W$ (both corrected) over the Ferretti et al.
+  (2012) variance for missing data, with the corrected $\hat\theta_W$. That variance
+  assumes no recombination and no deletions, as for classical $D$ and pixy, so
+  $D$ is available in every window with segregating sites. Its method is
+  `linkage_ferretti_2012` (or `linkage_classical`, `linkage_ferretti_2012_sampled_pairs`).
+
+`TABLE` (plain or gzip) has whitespace-separated `chrom`, position in bp and
+cumulative cM, one map point per line, sorted by position; a header line is
+skipped. Positions between map points are interpolated, and positions beyond
+the ends are extrapolated at the contig's average rate. Every contig must be
+in the map. `--cm-per-mb` uses one rate everywhere. `--ne` is the diploid
+effective population size that converts genetic distance to $\rho$; it is not
+estimated. The decay factors are precomputed by simulation for 3 to 64
+haplotypes ([`scripts/data/linkage_decay.tsv.gz`](../scripts/data/linkage_decay.tsv.gz),
+built by [`scripts/linked_deletion.py`](../scripts/linked_deletion.py)).
+This mode is new and has not been checked against simulated data with
+recombination; see [population-genetic methods](popgen_methods.md#deletions-with-recombination).
+
 The deletion correction builds on the conditional spectrum in the
 [Ramos-Onsins et al. (2026) preprint](https://doi.org/10.64898/2026.02.26.708357).
 See [population-genetic methods](popgen_methods.md) for the derivation of

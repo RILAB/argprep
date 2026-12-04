@@ -158,6 +158,54 @@ exceeds the budget after about 140 s and 2.5 GB. A window structure that
 exceeds the budget is also cached, so it is paid once per distinct structure.
 A window lying entirely inside one deletion is the deletion-block case below.
 
+## Deletions with recombination
+
+With `--genetic-map` or `--cm-per-mb` (and `--ne`), `popgen_stats.py` drops the
+assumption that a window shares one genealogy. Each site is corrected on its
+own, using only its expected spectrum, so $\hat\pi = \Pi/\sum_x q_x$ and
+$\hat\theta_W = S/\sum_x g_x$ with per-site $g_x$ (expected segregating length per
+unit $\theta$) and $q_x$ (expected pairwise difference per unit $\theta$).
+
+- **Sites with dots** use the deletion-interior spectrum, as in the per-site
+  correction. A crossover between a carrier and a non-carrier is not possible
+  inside the deleted sequence, so the carriers stay a clade there whatever the
+  recombination rate; this spectrum needs no linkage term.
+- **Other sites** are conditioned on the nearest site with dots, to the left or
+  right, by genetic distance. Its dot set $C$ ($d$ of the $N$ haplotypes) is
+  taken to be one deletion at scaled distance $\rho = 4N_e r$, with $r$ in
+  Morgans. At full linkage the expected spectrum is the flanking spectrum of
+  Ferretti et al. (2018, eq. 13). Its five components fix how many carriers
+  and non-carriers lie below each branch, so it is thinned exactly to the
+  samples called at the site (hypergeometric draws among carriers and among
+  non-carriers). This agrees with the window recursion to $10^{-12}$ (tests).
+  With recombination,
+  $$g_x(\rho) = a_{n_x} + f_{\rm seg}(\rho; N, d)\,\bigl(g_x(0) - a_{n_x}\bigr),\qquad
+    q_x(\rho) = 1 + f_{\rm pair}(\rho; N, d)\,\bigl(q_x(0) - 1\bigr),$$
+  where $f$ is the fraction of the full-linkage excess that remains at
+  distance $\rho$. No closed form for $f$ is known (Ferretti et al. 2018 treat
+  only complete linkage). It is estimated from 100,000 coalescent simulations
+  with recombination for each $N$. Each simulation is weighted by the length of
+  branches with $d$ descendants at the deletion locus, the same conditioning
+  weight as in the window model. A control variate makes the estimate exact at
+  $\rho=0$, and $f$ is then constrained to be non-increasing in $[0,1]$. $f=1$
+  at $\rho=0$, and $f=0$ beyond the simulated range ($\rho=300$). The table is
+  interpolated in $\log\rho$.
+- **Tajima's $D$** is $L(\hat\pi-\hat\theta_W)$ over the Ferretti et al. (2012)
+  standard deviation for the window's missing-data patterns (dots counted as
+  missing). $\theta$ in that variance is the corrected $\hat\theta_W$, and the moment
+  estimate of $\theta^2$ is scaled by the same ratio squared.
+
+Approximations, not yet checked against simulations with recombination:
+
+- **Nearest deletion only.** Only the nearest deletion conditions a site, even
+  when several are close.
+- **Decay factor from fully called sites.** $f$ is estimated for a fully called
+  site and applied to sites with `N`s.
+- **Variance for $D$.** The variance assumes a single non-recombining tree
+  without deletions. Recombination within a window makes it too large, as for
+  classical $D$. Ignoring the deletion conditioning in the variance has an
+  effect that has not been measured.
+
 ## Windows
 
 `--window BP` reports every per-site statistic (sites, $S$, $\hat\pi$,

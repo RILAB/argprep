@@ -1,0 +1,417 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,booktabs,graphicx,xcolor,caption}
+\usepackage{tikz,pgfplots}
+\usetikzlibrary{arrows.meta,decorations.pathreplacing,positioning,patterns}
+\pgfplotsset{compat=1.17}
+\usepackage[hidelinks]{hyperref}
+\captionsetup{font=small,labelfont=bf}
+\definecolor{del}{HTML}{C0392B}
+\definecolor{cool}{HTML}{3B6EA8}
+\definecolor{grey}{HTML}{8A8A8A}
+\newcommand{\lam}{\lambda}
+\title{Sites without dots carry information:\\ the ``absence'' term for the deletion correction}
+\author{Explainer for the ARGprep deletion-correction decision}
+\date{3 December 2026}
+
+\begin{document}
+\maketitle
+
+\noindent\textbf{In one paragraph.}
+The current correction (the preprint's, and ARGprep's) uses a missing call (a
+dot, `\texttt{.}') at a site to learn about that site's genealogy, but treats a
+site with \emph{no} dots as if it told us nothing. It does tell us something:
+deletions fall on a tree in proportion to its length, so a site where no
+deletion landed probably has a \emph{shorter-than-average} tree, and so fewer
+expected SNPs. Ignoring this makes $\hat\pi$ and $\hat\theta_W$ about 6\% too low
+in simulations. A closed-form ``absence'' term fixes it, and in
+simulations the fix is unbiased at every recombination rate, with no
+genetic map. On real chr10 data, however, the term
+\textbf{fails badly}: most windows have no site without a dot, so the
+parameter it needs cannot be estimated. Section~\ref{sec:chr10} explains why, and
+Section~\ref{sec:options} sets out what that means for the decision.
+
+\section{The setup}
+
+Figure~\ref{fig:setup} shows the situation. A deletion arises on one branch of the
+genealogy; every haplotype below that branch (the carriers) lacks the sequence,
+and shows dots across the deleted interval. At those sites we cannot see the
+carriers' alleles, and we also know something about the tree: the carriers form
+a clade, and a deletion happened on the branch above them.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[x=0.75cm,y=0.75cm,line width=0.8pt]
+  % tree
+  \foreach \x/\n in {0/a,1/b,2/c,3/d,4/e} \node[below] at (\x,0) {\n};
+  \draw (0,0)--(0,1)--(1,1)--(1,0);
+  \draw (2,0)--(2,1.6)--(3,1.6)--(3,0);
+  \draw (2.5,1.6)--(2.5,2.4)--(4,2.4)--(4,0);
+  \draw (0.5,1)--(0.5,3.3)--(3.25,3.3)--(3.25,2.4);
+  \draw[del,line width=2pt] (0.3,2.0)--(0.7,2.0);
+  \node[del,left,font=\small] at (0.3,2.0) {deletion};
+  \node[font=\small] at (2,-1.1) {genealogy at the deleted interval};
+  % alignment
+  \begin{scope}[xshift=6.2cm]
+    \foreach \r/\n in {0/a,1/b,2/c,3/d,4/e} \node[left] at (-0.1,4-\r) {\n};
+    \foreach \c in {1,...,9} \node[font=\scriptsize,grey] at (\c-0.5,5) {\c};
+    \foreach \r in {0,...,4} \foreach \c in {1,...,9} {
+      \node[font=\small] at (\c-0.5,4-\r) {\texttt{0}};
+    }
+    \fill[white] (2.05,3.55) rectangle (5.95,4.45); \fill[white] (2.05,2.55) rectangle (5.95,3.45);
+    \foreach \c in {3,4,5,6} { \node[del] at (\c-0.5,4) {\texttt{.}}; \node[del] at (\c-0.5,3) {\texttt{.}}; }
+    % a SNP at column 8 in c,d
+    \fill[white] (7.05,1.55) rectangle (7.95,2.45); \fill[white] (7.05,0.55) rectangle (7.95,1.45);
+    \node[font=\small] at (7.5,2) {\texttt{1}}; \node[font=\small] at (7.5,1) {\texttt{1}};
+    \draw[decorate,decoration={brace,mirror,amplitude=4pt}] (2.1,-0.5)--(5.9,-0.5)
+      node[midway,below=4pt,font=\small] {dotted sites};
+    \draw[decorate,decoration={brace,mirror,amplitude=4pt}] (0.1,-0.5)--(1.9,-0.5)
+      node[midway,below=4pt,font=\small] {undotted};
+    \draw[decorate,decoration={brace,mirror,amplitude=4pt}] (6.1,-0.5)--(8.9,-0.5)
+      node[midway,below=4pt,font=\small] {undotted};
+  \end{scope}
+\end{tikzpicture}
+\caption{A deletion on the branch above \{a, b\} removes sites 3--6 from both
+haplotypes. Sites 1--2 and 7--9 have no dots.}
+\label{fig:setup}
+\end{figure}
+
+Every estimator here has the same shape. For each site $i$ with data $D_i$ (who is
+called, who is dotted), we compute two expected values under the coalescent given
+$D_i$: $g_i$, the expected number of segregating sites per unit $\theta$ among
+the called haplotypes, and $q_i$, the same for pairwise differences. Then
+\[
+\hat\theta_W=\frac{S}{\sum_i g_i},\qquad \hat\pi=\frac{\sum_i \pi_i}{\sum_i q_i}.
+\]
+With no information about the tree, $g_i=a_n=\sum_{j=1}^{n-1}1/j$ and $q_i=1$;
+that gives the usual Watterson and pixy-style estimators. The deletion corrections
+differ only in what they put in $g_i$ and $q_i$:
+
+\begin{center}\small
+\begin{tabular}{lll}
+\toprule
+& conditions a dotted site on & conditions an undotted site on\\
+\midrule
+pixy / no correction & $a_n,\ 1$ & $a_n,\ 1$\\
+per-site (preprint) & this deletion & $a_n,\ 1$ \ \emph{(nothing learned)}\\
+window / linkage mode & a nearby deletion & a nearby deletion\\
+\textbf{per-site + absence (new)} & this deletion + absence & \textbf{no deletion here}\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{Why absence is informative}
+
+Think of deletions as a rain of marks falling on the branches of the tree at a
+constant rate $\lam$ per unit of branch length (Figure~\ref{fig:rain}). A
+long tree catches more marks than a short one. So when we see that \emph{no}
+deletion covers a site, Bayes' rule shifts weight toward short trees:
+\[
+P(\text{tree}\mid\text{no dots})\ \propto\ P(\text{tree})\,e^{-\lam L},
+\]
+with $L$ the total branch length. Shorter trees carry fewer SNPs. An estimator
+that divides the SNPs at undotted sites by the \emph{unconditional} $a_n$ or 1
+divides by too much, and comes out too low.
+
+This is the same arithmetic as the dotted-site correction, in the other
+direction: a dotted site is length-biased upward (a deletion happened, so the
+tree was probably long), and an undotted site is biased downward. The preprint
+uses the first and drops the second. That is its rare-deletion approximation: when
+almost no sites are dotted, $\lam\approx0$ and the tilt does nothing.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[x=0.6cm,y=0.6cm,line width=0.8pt]
+  \begin{scope}
+    \draw (0,0)--(0,1)--(1,1)--(1,0); \draw (2,0)--(2,1.4)--(3,1.4)--(3,0);
+    \draw (0.5,1)--(0.5,1.9)--(2.5,1.9)--(2.5,1.4);
+    \node[font=\small,align=center] at (1.5,-1) {short tree\\no marks};
+  \end{scope}
+  \begin{scope}[xshift=3.2cm]
+    \draw (0,0)--(0,2.2)--(1,2.2)--(1,0); \draw (2,0)--(2,3.5)--(3,3.5)--(3,0);
+    \draw (0.5,2.2)--(0.5,5)--(2.5,5)--(2.5,3.5);
+    \draw[del,line width=2pt] (-0.2,1.2)--(0.2,1.2);
+    \draw[del,line width=2pt] (2.3,4.3)--(2.7,4.3);
+    \node[font=\small,align=center] at (1.5,-1) {long tree\\two marks};
+  \end{scope}
+  \foreach \x/\y in {-1/6.2,0.2/5.8,1.4/6.5,2.6/6.0,3.8/6.4,5.0/5.9,6.2/6.3,7.4/6.1,8.6/6.6}
+    \draw[del!60,-{Stealth[length=3pt]}] (\x,\y)--(\x,\y-0.6);
+  \node[del,font=\small] at (3.8,7.2) {deletions arrive at rate $\lam$ per unit branch length};
+  % density panel
+  \begin{scope}[xshift=8.3cm,yshift=0.1cm]
+  \begin{axis}[width=6.4cm,height=4.4cm,xmin=0,xmax=3,ymin=0,ymax=2.1,
+      xlabel={$T_2$ (time to the MRCA, $n=2$)},ylabel={density},
+      axis lines=left,tick label style={font=\scriptsize},label style={font=\small}]
+    \addplot[cool,thick,domain=0:3,samples=80] {exp(-x)};
+    \addplot[del,thick,domain=0:3,samples=80] {2*exp(-2*x)};
+    \node[cool,font=\scriptsize,anchor=south west] at (axis cs:1.4,0.3) {all sites};
+    \node[del,font=\scriptsize,anchor=west] at (axis cs:0.45,1.45) {sites without dots ($\lam=0.5$)};
+  \end{axis}
+  \end{scope}
+\end{tikzpicture}
+\caption{Left: deletions land in proportion to branch length, so a site where none
+landed favours short trees. Right: for two haplotypes the coalescence time is
+Exp(1). Conditioning on ``no deletion'' tilts it to Exp($1+2\lam$), so its mean
+falls from 1 to $1/(1+2\lam)$. $\lam=0.5$ is exaggerated for visibility; the
+simulations used $\lam=0.05$.}
+\label{fig:rain}
+\end{figure}
+
+\paragraph{Evidence that the effect is real.} In simulated data \emph{before}
+masking, where every allele is visible, I measured $\pi/\theta$ separately at sites
+that would later be dotted or undotted ($N=20$, 200\,bp deletions,
+$\rho=0.001$/bp, about 30\% of sites dotted): undotted sites gave 0.934 and dotted
+sites 1.070. With deletions ten times rarer (about 3\% of sites dotted): 0.969 and
+1.097. So no masking is involved: the genealogies at undotted sites really are
+shorter.
+
+\section{The math}
+
+\paragraph{The tilt keeps the topology and speeds up each epoch.} Split the
+coalescent into epochs, with $k$ lineages present during epoch $k$, lasting $t_k$. Then
+$L=\sum_k k\,t_k$, so
+\[
+e^{-\lam L}=\prod_k e^{-\lam k t_k}.
+\]
+Each factor depends only on the length of its own epoch, not on which lineages
+merge. Weighting an Exp$\binom{k}{2}$ waiting time by $e^{-\lam k t}$ gives an
+Exp$\!\big(\binom{k}{2}+\lam k\big)$ waiting time. The tree shape is unchanged; every epoch just runs
+faster (Figure~\ref{fig:epochs}).
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[x=1cm,y=0.85cm,line width=0.8pt]
+  \draw[-{Stealth}] (-0.6,0)--(-0.6,5.3) node[above,font=\small] {time};
+  \foreach \y/\k in {0/4,1.0/3,2.4/2} {
+    \draw[grey,dashed] (-0.4,\y)--(4.4,\y);
+  }
+  \draw[grey,dashed] (-0.4,4.9)--(4.4,4.9);
+  % lineages
+  \draw (0,0)--(0,1)--(1,1)--(1,0); \draw (2,0)--(2,2.4); \draw (3,0)--(3,2.4);
+  \draw (0.5,1)--(0.5,4.9)--(2.5,4.9)--(2.5,2.4); \draw (2,2.4)--(3,2.4);
+  \node[right,font=\small] at (4.5,0.5) {$k=4$: rate $\binom42=6$ \ $\to$\ $6+4\lam$};
+  \node[right,font=\small] at (4.5,1.7) {$k=3$: rate $\binom32=3$ \ $\to$\ $3+3\lam$};
+  \node[right,font=\small] at (4.5,3.65) {$k=2$: rate $\binom22=1$ \ $\to$\ $1+2\lam$};
+\end{tikzpicture}
+\caption{Conditioning on ``no deletion'' adds $\lam k$ to the rate of leaving
+epoch $k$: a deletion would have hit one of the $k$ lineages at rate $\lam k$.
+Recent epochs (large $k$) barely change; the long, deep epochs shrink the most.}
+\label{fig:epochs}
+\end{figure}
+
+Griffiths' result gives the expected number of the $k$ lineages that subtend
+exactly $i$ of the $n$ samples, $k\binom{n-i-1}{k-2}/\binom{n-1}{k-1}$. That
+number depends only on the topology, so it is unchanged by the tilt. The
+expected length of branches with $i$ descendants at an undotted site is therefore
+\[
+E[\ell_i]=\sum_{k=2}^{n-i+1}\frac{k\binom{n-i-1}{k-2}}{\binom{n-1}{k-1}}\cdot
+\frac{1}{\binom{k}{2}+\lam k},
+\]
+and
+\[
+g=\tfrac12\sum_i E[\ell_i],\qquad q=\tfrac12\sum_i E[\ell_i]\,\frac{2i(n-i)}{n(n-1)}.
+\]
+At $\lam=0$, $E[\ell_i]=2/i$, so $(g,q)=(a_n,1)$. This is
+\texttt{absent\_expected} in \texttt{scripts/linked\_deletion.py}.
+
+\paragraph{Estimating $\lam$.} $\lam$ is a nuisance parameter, the rate at which
+deletions covering a given base arise, per unit branch length. The same tilt gives
+the probability that a site has no dots among $N$ haplotypes:
+\[
+P_0(\lam)=E\!\left[e^{-\lam L}\right]=\prod_{k=2}^{N}\frac{\binom{k}{2}}{\binom{k}{2}+\lam k}
+=\prod_{k=2}^{N}\frac{k-1}{k-1+2\lam}.
+\]
+Per window, we set $P_0(\lam)$ equal to the observed fraction of undotted sites and
+solve for $\lam$ by bisection. In the simulations the true value was
+$\lam=\theta_{\text{del}}\times\text{mean length}/2=0.05$. That predicts 70.7\%
+undotted sites; 70--71\% were observed.
+
+\paragraph{Dotted sites (approximate).} A dotted site has its own deletion
+\emph{and} no other deletion covering it on the remaining branches. The exact
+version would tilt only the branches that are not already deleted. The current
+code instead adds the undotted-site change as a first-order correction:
+\[
+g_i=g^{\text{dot}}(n,d)+\big[g^{\text{abs}}(n,\lam)-a_n\big],
+\]
+and likewise for $q$. This is adequate when $\lam$ is small (the simulations), and
+it breaks when $\lam$ is large (Section~\ref{sec:chr10}).
+
+\section{Why per-site conditioning, and why the linkage mode overcorrects}
+\label{sec:why}
+
+\paragraph{Per-site conditioning is unbiased at any recombination rate.} Suppose
+that $g_i$ and $q_i$ are the exact expectations given site $i$'s \emph{own} data
+$D_i$. Then $E[\pi_i\mid D_i]=\theta\,q_i$, and by the tower rule
+\[
+E\Big[\sum_i \pi_i-\theta\sum_i q_i\Big]=\sum_i E\big[E[\pi_i\mid D_i]-\theta q_i\big]=0 .
+\]
+Linearity of expectation does not care how the sites are correlated, so the numerator and denominator
+of $\hat\pi$ have matching expectations whether the sites are completely
+linked, independent, or anything between. The same holds for
+$\hat\theta_W$. Recombination changes the variance, not the mean, so no genetic map
+or $N_e$ is needed to get the means right. Conditioning on more data is also
+allowed, but only if the expectation is computed given \emph{exactly} the data
+that were looked at.
+
+\paragraph{The linkage mode breaks that last rule.} It conditions an undotted site
+on the nearest deletion, with an effect that decays with genetic distance. But
+``the nearest deletion is $x$ bp away'' also says ``there is no deletion in
+between'', and the formula uses only the first half (Figure~\ref{fig:linkage}).
+The deletion's presence pushes the tree longer. The absences in between, which
+would push it back, are ignored, so the denominator is too large and the estimates
+too low. Adding the site's own absence (``linkage + absence'') recovers part of
+the gap but not all of it, because the absences at the other sites in between are still
+missing. This argument is mine and is supported by the simulations below; I have
+not written a formal proof that the omitted terms account for the whole bias.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[x=0.55cm,y=0.5cm,line width=0.8pt]
+  \foreach \r in {0,...,4} \draw[grey!60] (0,\r)--(24,\r);
+  \foreach \r/\n in {0/e,1/d,2/c,3/b,4/a} \node[left,font=\small] at (0,\r) {\n};
+  % deletions
+  \fill[del] (2,3.8) rectangle (5,4.2); \fill[del] (2,2.8) rectangle (5,3.2);
+  \fill[del] (19,0.8) rectangle (22,1.2);
+  % site of interest
+  \draw[cool,line width=1.5pt] (14,-0.6)--(14,4.6); \node[cool,above,font=\small] at (14,4.6) {site $i$};
+  % gap
+  \fill[pattern=north east lines,pattern color=grey!70] (5.1,-0.4) rectangle (13.9,4.4);
+  \draw[-{Stealth},thick] (13.8,-1.3)--(5.2,-1.3) node[midway,below,font=\small,align=center]
+     {linkage mode: condition on the deletion at sites 3--5,\\ ignore that the hatched gap has none};
+  \node[font=\small,align=left,cool,right] at (17.2,-1.9) {per-site: use only\\ column $i$ (no dots)};
+\end{tikzpicture}
+\caption{The two ways to correct an undotted site. The hatched stretch is
+evidence too: no deletion arose there, which favours short trees, but the linkage
+mode leaves it out.}
+\label{fig:linkage}
+\end{figure}
+
+\section{Simulation results}
+
+\paragraph{Design.} I used msprime with recombination: $N=20$ haplotypes, 500\,kb,
+$\theta=0.01$/bp, and binary SNPs. Deletions are mutations on the same local trees.
+Their carriers are the samples below the branch at the deletion's start, and get
+dots over a geometrically distributed length. I estimated in 10\,kb windows, took
+means over windows, and ran 12 replicates per setting; standard errors are in
+parentheses. ``per-site'' is the existing fallback correction. The ``linkage'' runs use the true
+recombination rate.
+
+\begin{table}[h]
+\centering\small
+\caption{Short deletions (mean 5\,bp, $\theta_{\text{del}}=0.02$; $\lam=0.05$, about 30\% of sites dotted).
+These deletions stay realistic at every $\rho$. Entries are $\hat\pi/\theta$, with $\hat\theta_W/\theta$ and the mean $D$ in the last
+column.}
+\begin{tabular}{lcccccl}
+\toprule
+$\rho$/bp & default & linkage & linkage+abs. & per-site & \textbf{per-site+abs.} & per-site+abs.: $\hat\theta_W/\theta$, $D$\\
+\midrule
+0.001 & 0.937 & 0.838 & 0.882 & 0.937 & \textbf{0.992} (0.014) & 0.983, \ 0.009\\
+0.01  & 0.941 & 0.850 & 0.893 & 0.941 & \textbf{0.994} (0.005) & 0.991, \ 0.012\\
+0.05  & 0.952 & 0.872 & 0.917 & 0.952 & \textbf{1.005} (0.005) & 0.996, \ 0.044\\
+\bottomrule
+\end{tabular}
+\label{tab:short}
+\end{table}
+
+\begin{table}[h]
+\centering\small
+\caption{Long deletions (mean 200\,bp, $\theta_{\text{del}}=0.0005$; also $\lam=0.05$). At high $\rho$ these are
+unrealistic, because the tree changes inside a deletion while the carriers stay fixed;
+the overshoot at $\rho=0.05$ comes from that.}
+\begin{tabular}{lccccc}
+\toprule
+$\rho$/bp & default & linkage & linkage+abs. & per-site & \textbf{per-site+abs.}\\
+\midrule
+0.001 & 0.940 & 0.857 & 0.907 & 0.940 & \textbf{0.999} (0.015)\\
+0.01  & 0.982 & 0.936 & 0.990 & 0.982 & \textbf{1.042} (0.005)\\
+0.05  & 1.012 & 0.992 & 1.050 & 1.012 & \textbf{1.072} (0.005)\\
+\bottomrule
+\end{tabular}
+\label{tab:long}
+\end{table}
+
+Points to take away:
+\begin{itemize}
+\item In the realistic setting (Table~\ref{tab:short}), all existing estimators,
+  including pixy (``default'' equals per-site here), are about 5--6\% low. Per-site + absence
+  is within about 1\% of the truth for $\hat\pi$ and 2\% for $\hat\theta_W$ at every $\rho$.
+\item The linkage mode is worse than doing nothing (13--16\% low), as
+  Section~\ref{sec:why} predicts. Adding absence to it helps, but not enough.
+\item $\hat\pi$ and $\hat\theta_W$ are biased by nearly the same factor, so
+  \textbf{Tajima's $D$ is barely affected}: the per-site mean $D$ is $-0.035$
+  without absence and $+0.009$ with it at $\rho=0.001$. The absence term matters
+  for diversity levels, not much for $D$.
+\end{itemize}
+
+\section{Real data: chr10 breaks it}
+\label{sec:chr10}
+
+I ran per-site + absence on the masked chr10 data (29 haplotypes; 6{,}190 10\,kb
+windows with at least 1{,}000 sites) and compared it with pixy. The new estimates are
+nonsense: the median ratio to pixy is $-12.0$ for $\hat\pi$ and $-10.3$ for
+$\hat\theta_W$, and the correlation of $D$ with pixy's $D$ is $-0.008$. The existing correction
+without absence gives ratios of 1.071 and 1.062.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.72\textwidth]{figures/dot_fraction.pdf}
+\caption{chr10: fraction of sites per 10\,kb window that have a dot in at least one of
+the 29 haplotypes. In 74\% of windows \emph{every} site has a dot; the
+chromosome-wide fraction is 0.80. The simulations sat near 0.29.}
+\label{fig:dots}
+\end{figure}
+
+\paragraph{The mechanism.} Figure~\ref{fig:dots} shows the cause.
+\begin{enumerate}
+\item With no undotted sites, $P_0(\lam)=0$ has no finite solution, so the
+  bisection returns its cap, $\lam=100$. That happens in 74\% of windows.
+\item At $\lam=100$ the first-order term for a dotted site exceeds the value it
+  corrects. For a typical site with 25 called and 4 deleted haplotypes, $g$ goes from
+  $3.43$ to $-0.23$ and $q$ from $0.92$ to $-0.06$, so the window denominators turn negative.
+\item Even where $\lam$ is finite it is large. Matching the
+  chromosome-wide 80\% gives $\lam\approx0.22$, more than four times the simulated value. At that value
+  the undotted-site $g$ drops by 14\% and $q$ by 18\%, which is well past where
+  a first-order correction can be trusted.
+\end{enumerate}
+
+\paragraph{The deeper problem.} The absence term assumes that dots are
+\emph{neutral deletions on the local genealogy}, so that how often they occur
+measures tree length. On chr10 that assumption looks poor. In 93\% of 10\,kb
+windows, two carrier sets overlap without being nested, which no single tree
+can produce (see \texttt{popgen\_derivations.pdf}). I would guess, without having
+checked, that much of the dot signal comes from alignment gaps,
+unalignable or divergent sequence, and TE presence/absence, none of which
+fall on the tree at a rate proportional to its length. Fixing the arithmetic
+(steps 1--2) would stop the values going negative. It would not make $\lam$
+mean what the model needs it to mean.
+
+\section{What this means for the decision}
+\label{sec:options}
+
+Settled by the simulations, under the neutral-deletion model:
+\begin{itemize}
+\item Conditioning each site on its own data is the right structure, and it needs
+  no genetic map, $N_e$, or decay table.
+\item The linkage machinery (\texttt{--genetic-map}, \texttt{--cm-per-mb},
+  \texttt{--ne}, \texttt{linkage\_decay.tsv.gz}) makes the means worse, so it is a
+  candidate for removal.
+\item Ignoring absence costs about 5--6\% in $\hat\pi$ and $\hat\theta_W$, and very
+  little in $D$.
+\end{itemize}
+
+Open, and depending on what dots really are in the data:
+\begin{enumerate}
+\item \textbf{Keep the existing correction and document the bias.} This is the
+  smallest change. It states that levels are probably a few percent low under a
+  neutral-deletion model, and that $D$ is barely affected.
+\item \textbf{Ship the absence term as an opt-in, with fixes.} The needed
+  fixes are an exact tilt for dotted sites (the recursion with rates
+  $\binom{m}{2}+\lam v$, where $v$ is the number of visible lineages), $\lam$ pooled over larger
+  regions, and a refusal or flag when too few sites are undotted. Even so, on data like
+  chr10 it would be answering the wrong question.
+\item \textbf{Look at the dots first.} Find what produces them in chr10 (gap
+  lengths, overlap with TE annotations, whether carrier sets are nested), before
+  choosing between 1 and 2.
+\end{enumerate}
+
+\end{document}

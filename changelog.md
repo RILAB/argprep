@@ -13,6 +13,15 @@ carry forward to the v1.x series.
 
 ### Added
 
+- `popgen_stats.py --genetic-map TABLE` / `--cm-per-mb RATE` with `--ne`
+  (beta). Each site is conditioned on its nearest deletion with linkage that
+  decays with genetic distance ($\rho = 4N_e r$). This replaces the assumption
+  that a window is one non-recombining genealogy. Tajima's $D$ then uses the
+  Ferretti et al. (2012) variance (`linkage_*` methods), so it is available in
+  every window. Decay factors for 3–64 haplotypes are precomputed by
+  simulation (`scripts/data/linkage_decay.tsv.gz`, built by
+  `scripts/linked_deletion.py`). See `docs/popgen_stats.md` and
+  `docs/popgen_methods.md`.
 - `max_local_divergence` (CLI: `--max-local-divergence`) masks a sample as
   missing (`.:N`) in each window where its mismatch rate to the reference is
   above the threshold. This catches locally non-homologous alignments that
