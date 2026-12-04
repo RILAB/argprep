@@ -426,6 +426,47 @@ def test_workflow_propagates_quality_mask(
     importlib.util.find_spec("snakemake") is None,
     reason="snakemake is not installed in the test environment",
 )
+@pytest.mark.parametrize(
+    ("use_divergence", "expected_sites"),
+    # s1 differs from the reference at every base. With the mask on, s1 is
+    # missing everywhere, and the default allowed_missing of 0 drops every site.
+    [(True, 0), (False, 4)],
+)
+def test_workflow_propagates_local_divergence_mask(
+    tmp_path: Path, use_divergence: bool, expected_sites: int
+) -> None:
+    ref = tmp_path / "ref.fa"
+    ref.write_text(">1\nACGT\n", encoding="utf-8")
+
+    maf_dir = tmp_path / "maf"
+    maf_dir.mkdir()
+    _write_pairwise_maf(maf_dir / "s1.maf", "1", "ACGT", "s1", "CGTA")
+
+    lines = [
+        "maf_dir: maf",
+        "reference_fasta: ref.fa",
+        "results_dir: results",
+        'samples: ["s1"]',
+    ]
+    if use_divergence:
+        lines += [
+            "max_local_divergence: 0.5",
+            "local_divergence_window_bp: 4",
+            "local_divergence_min_bases: 1",
+        ]
+    config = tmp_path / "config.yaml"
+    _write_config(config, *lines)
+
+    all_sites = tmp_path / "results" / "sites" / "combined.1.all_sites.vcf"
+    result = _run_snakemake(tmp_path, config, str(all_sites))
+    assert result.returncode == 0, result.stderr
+    assert len(_vcf_records(all_sites)) == expected_sites
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("snakemake") is None,
+    reason="snakemake is not installed in the test environment",
+)
 def test_workflow_rejects_any_unmatched_explicit_contig(tmp_path: Path) -> None:
     ref = tmp_path / "ref.fa"
     ref.write_text(">1\nACGT\n", encoding="utf-8")

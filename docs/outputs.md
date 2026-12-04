@@ -42,5 +42,7 @@ The `site_summary.tsv` contains one metric per row with columns `metric` and `va
 | `masked_multiallelic` | positions masked due to more than two alleles |
 | `masked_no_alignment` | positions masked because at least one sample had no alignment |
 | `masked_ref_non_acgt` | reference positions with non-ACGT bases (always masked) |
+| `divergence_masked_sample_windows` | only with `max_local_divergence`: sample-windows masked as too divergent |
+| `divergence_masked_calls` | only with `max_local_divergence`: calls set to missing by that mask |
 
 The pipeline still validates that retained sites plus the mask span each contig exactly, but that check is now internal and is no longer written as a separate `coverage.txt` file.

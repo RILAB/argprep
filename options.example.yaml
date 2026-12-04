@@ -26,6 +26,13 @@ summary_window_bp: 100000
 # quality_bed_dir: /path/to/quality_beds
 # quality_min: 0.9
 
+# Optional masking of locally divergent (likely misaligned) samples:
+# a sample whose mismatch rate to the reference exceeds this fraction in a
+# window is set to missing there.
+# max_local_divergence: 0.15
+# local_divergence_window_bp: 10000
+# local_divergence_min_bases: 100
+
 # Optional SLURM settings. Uncomment only when using profiles/slurm.
 # slurm_account: your_account
 # slurm_partition: your_partition

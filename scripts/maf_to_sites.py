@@ -126,6 +126,31 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Quality threshold in [0, 1]; bases scoring below this are treated as missing.",
     )
+    ap.add_argument(
+        "--max-local-divergence",
+        type=float,
+        default=None,
+        help=(
+            "Mask a sample's calls (bases and gaps) as missing in every window where "
+            "its mismatch rate to the reference exceeds this fraction in (0, 1]. "
+            "Catches locally non-homologous alignments. Disabled by default."
+        ),
+    )
+    ap.add_argument(
+        "--local-divergence-window-bp",
+        type=int,
+        default=10_000,
+        help="Window size for --max-local-divergence (non-overlapping, from position 1).",
+    )
+    ap.add_argument(
+        "--local-divergence-min-bases",
+        type=int,
+        default=100,
+        help=(
+            "Minimum number of sample bases aligned to reference A/C/G/T in a window "
+            "before --max-local-divergence is evaluated there."
+        ),
+    )
     return ap.parse_args()
 
 
@@ -207,6 +232,49 @@ def load_sample_calls(
             assign_code(calls, idx, NUC_TO_CODE["?"])
 
     return calls, adjacent_indel_flags
+
+
+def reference_codes(contig_seq: str) -> np.ndarray:
+    """Encode the reference as call codes: A/C/G/T -> 1-4, anything else -> 0."""
+    lut = np.zeros(256, dtype=np.uint8)
+    for base in "ACGT":
+        lut[ord(base)] = NUC_TO_CODE[base]
+        lut[ord(base.lower())] = NUC_TO_CODE[base]
+    return lut[np.frombuffer(contig_seq.encode("ascii"), dtype=np.uint8)]
+
+
+def mask_divergent_windows(
+    calls: bytearray,
+    ref_codes: np.ndarray,
+    window_bp: int,
+    max_divergence: float,
+    min_bases: int,
+) -> tuple[int, int]:
+    """Recode a sample's calls to unknown ('?') in windows where it is too divergent.
+
+    Divergence is the fraction of the sample's A/C/G/T calls at reference
+    A/C/G/T positions that differ from the reference, in non-overlapping
+    ``window_bp`` windows starting at position 1. Windows with fewer than
+    ``min_bases`` such calls are left alone. In a flagged window every aligned
+    base and gap becomes code 7 (written as ``.:N``); unaligned positions stay
+    unaligned. Modifies ``calls`` in place; returns (windows, calls) masked.
+    """
+    arr = np.frombuffer(calls, dtype=np.uint8)
+    compared = (arr >= 1) & (arr <= 4) & (ref_codes != 0)
+    mismatched = compared & (arr != ref_codes)
+    starts = np.arange(0, arr.size, window_bp)
+    n_compared = np.add.reduceat(compared, starts, dtype=np.int64)
+    n_mismatched = np.add.reduceat(mismatched, starts, dtype=np.int64)
+    del compared, mismatched
+    flagged = (n_compared >= min_bases) & (n_mismatched > max_divergence * n_compared)
+    windows = int(flagged.sum())
+    if not windows:
+        return 0, 0
+    in_flagged = np.repeat(flagged, window_bp)[: arr.size]
+    targets = in_flagged & (arr >= 1) & (arr <= NUC_TO_CODE["-"])
+    masked = int(targets.sum())
+    arr[targets] = NUC_TO_CODE["?"]
+    return windows, masked
 
 
 def missing_threshold(sample_count: int, max_missing_count: int | None, max_missing_fraction: float | None) -> int:
@@ -335,10 +403,22 @@ def main() -> None:
     elif args.quality_min is not None:
         raise ValueError("--quality-min requires --quality-bed-dir")
 
+    if args.max_local_divergence is not None and not 0 < args.max_local_divergence <= 1:
+        raise ValueError("--max-local-divergence must be in (0, 1]")
+    if args.local_divergence_window_bp <= 0:
+        raise ValueError("--local-divergence-window-bp must be a positive integer")
+    if args.local_divergence_min_bases < 1:
+        raise ValueError("--local-divergence-min-bases must be at least 1")
+
     contig_seq = read_contig_sequence(reference_fasta, contig)
     contig_len = len(contig_seq)
     if contig_len == 0:
         raise ValueError(f"Reference contig '{contig}' has length 0")
+    ref_codes = (
+        reference_codes(contig_seq) if args.max_local_divergence is not None else None
+    )
+    divergence_windows = 0
+    divergence_calls = 0
     allowed_missing = missing_threshold(
         len(samples),
         args.max_missing_count,
@@ -370,6 +450,22 @@ def main() -> None:
                 quality_mask,
                 track_indel_adjacent=track_indel_adjacent,
             )
+            if ref_codes is not None:
+                windows, masked_calls = mask_divergent_windows(
+                    calls,
+                    ref_codes,
+                    args.local_divergence_window_bp,
+                    args.max_local_divergence,
+                    args.local_divergence_min_bases,
+                )
+                divergence_windows += windows
+                divergence_calls += masked_calls
+                if windows:
+                    print(
+                        f"[maf_to_sites] {contig} {sample}: masked {masked_calls} calls in "
+                        f"{windows} window(s) with divergence > {args.max_local_divergence}",
+                        file=sys.stderr,
+                    )
             call_file = tempfile.TemporaryFile(dir=call_tmp_dir)
             call_file.write(calls)
             call_file.flush()
@@ -574,6 +670,9 @@ def main() -> None:
             summary_lines.append(f"{key}\t{counts.get(key, 0)}")
         summary_lines.append(f"masked_total\t{masked_total}")
         summary_lines.append(f"masked_intervals\t{len(bed_lines)}")
+        if ref_codes is not None:
+            summary_lines.append(f"divergence_masked_sample_windows\t{divergence_windows}")
+            summary_lines.append(f"divergence_masked_calls\t{divergence_calls}")
         write_lines(summary_path, summary_lines)
 
         report_stats_lines = [

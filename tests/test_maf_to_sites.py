@@ -17,7 +17,12 @@ from scripts.maf_projection import (
     parse_maf_path_map,
     read_contig_sequence,
 )
-from scripts.maf_to_sites import load_sample_calls, missing_threshold
+from scripts.maf_to_sites import (
+    load_sample_calls,
+    mask_divergent_windows,
+    missing_threshold,
+    reference_codes,
+)
 from scripts.summary_report import read_sample_missing_bp
 from scripts.split_maf_by_contig import main as split_maf_main
 
@@ -1374,3 +1379,128 @@ def test_read_contig_sequence_handles_gzipped_reference_with_fa_name(tmp_path: P
 
     assert read_contig_sequence(ref, "chr1") == "ACGTACGT"
     assert read_contig_sequence(ref, "chr2") == "GGCC"
+
+
+_SWAP = {"A": "C", "C": "G", "G": "T", "T": "A"}
+
+
+def _divergent_fixture(tmp_path: Path) -> tuple[Path, Path]:
+    """200 bp reference; s2 has one SNP in 1-100 and 30% divergence plus a gap in 101-200."""
+    ref_seq = "ACGT" * 50
+    ref = tmp_path / "ref.fa"
+    ref.write_text(f">chr1\n{ref_seq}\n", encoding="utf-8")
+    (tmp_path / "ref.fa.fai").write_text("chr1\t200\t6\t200\t201\n", encoding="utf-8")
+    s2 = list(ref_seq)
+    s2[10] = _SWAP[s2[10]]
+    for idx in range(100, 190, 3):  # 30 mismatches
+        s2[idx] = _SWAP[s2[idx]]
+    s2[150] = "-"
+    maf_dir = tmp_path / "maf"
+    maf_dir.mkdir()
+    _write_pairwise_maf(maf_dir / "s1.maf", "chr1", ref_seq, "s1", ref_seq)
+    _write_pairwise_maf(maf_dir / "s2.maf", "chr1", ref_seq, "s2", "".join(s2))
+    return ref, maf_dir
+
+
+def _run_divergence(tmp_path: Path, ref: Path, maf_dir: Path, name: str, extra: list[str]) -> Path:
+    out_prefix = tmp_path / name / "combined.chr1"
+    _run(
+        [
+            sys.executable,
+            str(Path("scripts") / "maf_to_sites.py"),
+            "--maf-dir", str(maf_dir),
+            "--reference-fasta", str(ref),
+            "--contig", "chr1",
+            "--out-prefix", str(out_prefix),
+            "--samples", "s1", "s2",
+            "--max-missing-count", "1",
+            *extra,
+        ],
+        cwd=Path.cwd(),
+    )
+    return out_prefix
+
+
+def test_local_divergence_masks_only_the_divergent_window(tmp_path: Path):
+    ref, maf_dir = _divergent_fixture(tmp_path)
+    out_prefix = _run_divergence(
+        tmp_path,
+        ref,
+        maf_dir,
+        "masked",
+        [
+            "--max-local-divergence", "0.2",
+            "--local-divergence-window-bp", "100",
+            "--local-divergence-min-bases", "50",
+        ],
+    )
+
+    records = {int(r[1]): r[9:] for r in _read_vcf_records(Path(str(out_prefix) + ".all_sites.vcf"))}
+    variants = [int(r[1]) for r in _read_vcf_records(Path(str(out_prefix) + ".vcf"))]
+    # Window 1 (1% divergence) is untouched: its SNP survives.
+    assert variants == [11]
+    assert records[11] == ["0", "1"]
+    # Window 2 (30/99 divergence): every s2 base and gap becomes unknown.
+    assert all(records[pos] == ["0", ".:N"] for pos in range(101, 201))
+    assert _read_bed(Path(str(out_prefix) + ".s2.missing.bed")) == [("chr1", 100, 200, "s2")]
+    summary = Path(str(out_prefix) + ".site_summary.tsv").read_text(encoding="utf-8")
+    assert "divergence_masked_sample_windows\t1\n" in summary
+    assert "divergence_masked_calls\t100\n" in summary
+
+
+def test_local_divergence_is_off_by_default(tmp_path: Path):
+    ref, maf_dir = _divergent_fixture(tmp_path)
+    out_prefix = _run_divergence(tmp_path, ref, maf_dir, "plain", [])
+
+    records = {int(r[1]): r[9:] for r in _read_vcf_records(Path(str(out_prefix) + ".all_sites.vcf"))}
+    assert records[151] == ["0", ".:G"]
+    assert records[101] == ["0", "1"]
+    summary = Path(str(out_prefix) + ".site_summary.tsv").read_text(encoding="utf-8")
+    assert "divergence_masked" not in summary
+
+
+def test_mask_divergent_windows_respects_min_bases_and_unaligned():
+    import numpy as np
+
+    ref = reference_codes("AAAAAAAAAA")
+    # Window 1 (idx 0-4): 2 compared bases, both mismatched, rest unaligned (0).
+    # Window 2 (idx 5-9): 5 compared bases, 3 mismatched.
+    calls = bytearray([2, 2, 0, 0, 0, 1, 1, 2, 3, 4])
+    windows, masked = mask_divergent_windows(calls, ref, 5, 0.5, 3)
+    assert (windows, masked) == (1, 5)
+    assert list(calls) == [2, 2, 0, 0, 0, 7, 7, 7, 7, 7]
+    # Lowering min_bases lets window 1 be evaluated; unaligned positions stay 0.
+    windows, masked = mask_divergent_windows(calls, ref, 5, 0.5, 2)
+    assert (windows, masked) == (1, 2)
+    assert list(calls) == [7, 7, 0, 0, 0, 7, 7, 7, 7, 7]
+    assert np.array_equal(reference_codes("ACgtN"), np.array([1, 2, 3, 4, 0], dtype=np.uint8))
+
+
+@pytest.mark.parametrize(
+    "flag, value, message",
+    [
+        ("--max-local-divergence", "0", "--max-local-divergence must be in"),
+        ("--max-local-divergence", "1.5", "--max-local-divergence must be in"),
+        ("--local-divergence-window-bp", "0", "--local-divergence-window-bp must be"),
+        ("--local-divergence-min-bases", "0", "--local-divergence-min-bases must be"),
+    ],
+)
+def test_local_divergence_options_are_validated(tmp_path: Path, flag, value, message):
+    ref, maf_dir = _divergent_fixture(tmp_path)
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(Path("scripts") / "maf_to_sites.py"),
+            "--maf-dir", str(maf_dir),
+            "--reference-fasta", str(ref),
+            "--contig", "chr1",
+            "--out-prefix", str(tmp_path / "results" / "combined.chr1"),
+            "--samples", "s1", "s2",
+            flag, value,
+        ],
+        cwd=Path.cwd(),
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode != 0
+    assert message in proc.stderr

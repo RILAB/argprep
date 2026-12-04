@@ -11,6 +11,16 @@ carry forward to the v1.x series.
 
 ## Unreleased
 
+### Added
+
+- `max_local_divergence` (CLI: `--max-local-divergence`) masks a sample as
+  missing (`.:N`) in each window where its mismatch rate to the reference is
+  above the threshold. This catches locally non-homologous alignments that
+  inflate π. It is off by default. The window size is set by
+  `local_divergence_window_bp` (default 10,000) and the minimum number of
+  compared bases by `local_divergence_min_bases` (default 100). Counts appear
+  in `site_summary.tsv`. See `docs/configuration.md`.
+
 ### Changed
 
 - The README is now a short introduction. Configuration, running, outputs,

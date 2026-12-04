@@ -71,6 +71,21 @@ elif QUALITY_BED_DIR is not None:
 else:
     QUALITY_MIN = None
 
+# Optional per-sample local-divergence masking (off unless max_local_divergence is set).
+MAX_LOCAL_DIVERGENCE = config.get("max_local_divergence")
+if MAX_LOCAL_DIVERGENCE in (None, ""):
+    MAX_LOCAL_DIVERGENCE = None
+else:
+    MAX_LOCAL_DIVERGENCE = float(MAX_LOCAL_DIVERGENCE)
+    if not 0 < MAX_LOCAL_DIVERGENCE <= 1:
+        raise ValueError(f"max_local_divergence must be in (0, 1]; got {MAX_LOCAL_DIVERGENCE}")
+LOCAL_DIVERGENCE_WINDOW_BP = int(config.get("local_divergence_window_bp", 10000))
+if LOCAL_DIVERGENCE_WINDOW_BP <= 0:
+    raise ValueError("local_divergence_window_bp must be a positive integer")
+LOCAL_DIVERGENCE_MIN_BASES = int(config.get("local_divergence_min_bases", 100))
+if LOCAL_DIVERGENCE_MIN_BASES < 1:
+    raise ValueError("local_divergence_min_bases must be at least 1")
+
 DEFAULT_MEM_MB = 48000
 DEFAULT_TIME = "24:00:00"
 SUMMARY_WINDOW_BP = int(config.get("summary_window_bp", 100000))
@@ -510,6 +525,9 @@ rule direct_maf_sites:
         emit_argweaver_sites=EMIT_ARGWEAVER_SITES,
         quality_bed_dir=("" if QUALITY_BED_DIR is None else str(QUALITY_BED_DIR)),
         quality_min=("" if QUALITY_MIN is None else QUALITY_MIN),
+        max_local_divergence=("" if MAX_LOCAL_DIVERGENCE is None else MAX_LOCAL_DIVERGENCE),
+        local_divergence_window_bp=LOCAL_DIVERGENCE_WINDOW_BP,
+        local_divergence_min_bases=LOCAL_DIVERGENCE_MIN_BASES,
         out_prefix=lambda wc: str(_direct_prefix(wc.contig)),
         window_bp=SUMMARY_WINDOW_BP,
         code=MAF_TO_SITES_CODE,
@@ -547,6 +565,11 @@ rule direct_maf_sites:
         fi
         if [ -n "{params.quality_bed_dir}" ]; then
           cmd+=(--quality-bed-dir "{params.quality_bed_dir}" --quality-min "{params.quality_min}")
+        fi
+        if [ -n "{params.max_local_divergence}" ]; then
+          cmd+=(--max-local-divergence "{params.max_local_divergence}"
+            --local-divergence-window-bp "{params.local_divergence_window_bp}"
+            --local-divergence-min-bases "{params.local_divergence_min_bases}")
         fi
         "${{cmd[@]}}"
         """

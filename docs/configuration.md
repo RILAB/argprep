@@ -31,6 +31,7 @@ The workflow requires `--configfile` and will fail if it is omitted.
 - `emit_argweaver_sites: false` - when `true`, also emit a per-contig ARGweaver `.sites` file (see [Preparing inputs for ARG inference](arg_inference.md))
 - `summary_window_bp: 100000` - window size in bp for binned per-contig plots in `summary.html` (this does not affect the per-MAF tables)
 - `quality_bed_dir` / `quality_min` - no default; optional per-sample assembly-quality masking (see [below](#per-sample-assembly-quality-masking))
+- `max_local_divergence` - no default; optional masking of locally divergent (likely misaligned) samples, with `local_divergence_window_bp: 10000` and `local_divergence_min_bases: 100` (see [below](#per-sample-local-divergence-masking))
 
 ## SLURM resource overrides (for the `direct_maf_sites` rule)
 
@@ -87,6 +88,17 @@ Adjacent-SNP masking is documented in detail in [NOTES.md](../NOTES.md).
 - Each BED row is `chrom start end score` (whitespace-separated, 0-based half-open, `score` a 0-1 quality value). `track`/`browser`/comment lines and rows with fewer than four fields are ignored. Only intervals you want to flag need to be listed; positions not covered by any row are treated as passing.
 - `chrom` must match the sample's own sequence names as they appear in that sample's MAF query rows. Both `+` and `-` strand alignments are handled (BED coordinates are always forward-strand).
 - Any aligned base whose score is **below** `quality_min` is treated as missing, exactly as if it were an `N`. It therefore counts toward the `max_missing_*` thresholds and appears in that sample's `*.missing.bed`.
+
+## Per-sample local-divergence masking
+
+Whole-genome aligners sometimes place a stretch of non-homologous sequence against the reference. Such a stretch looks like a run of SNPs: random sequence differs from the reference at about 75% of positions, while real diversity within a species is usually a few percent. One such sample can push a window's π to implausible values. The genome-wide identity in the MAF QC report does not catch it, because it averages over the whole assembly.
+
+- Disabled by default. Enable it by setting `max_local_divergence` to a fraction in (0, 1], for example `0.15`.
+- Each contig is cut into non-overlapping windows of `local_divergence_window_bp` bp (default 10,000), starting at position 1. In each window, a sample's divergence is the fraction of its A/C/G/T calls, at reference A/C/G/T positions, that differ from the reference. The count covers every aligned position, before any site filtering.
+- If that fraction is **above** `max_local_divergence`, every aligned base and gap of that sample in that window is treated as missing and written as `.:N`. Its gaps therefore no longer count as deletions. Positions where the sample was unaligned stay unaligned.
+- Windows where the sample has fewer than `local_divergence_min_bases` (default 100) compared bases are not evaluated.
+- Masked calls count toward the `max_missing_*` thresholds and appear in that sample's `*.missing.bed`. Each contig's `site_summary.tsv` gains `divergence_masked_sample_windows` and `divergence_masked_calls`, and the log lists each masked sample's counts.
+- Choose the threshold with your data in mind: it must sit well above the divergence you expect between real haplotypes and your reference, including in diverse regions.
 
 ## Reference sample
 
