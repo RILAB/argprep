@@ -84,10 +84,21 @@ VCF fields and the `site_summary.tsv` metrics: [docs/outputs.md](docs/outputs.md
   files. See [docs/arg_inference.md](docs/arg_inference.md), including how
   Relate handles missing calls.
 - **Diversity statistics (beta):** `scripts/popgen_stats.py` computes windowed
-  $\hat\pi$, $\hat\theta_W$, Tajima's $D$ and the SFS from the all-sites VCFs,
-  treating deletions and missing data separately. See
-  [docs/popgen_stats.md](docs/popgen_stats.md) and the
-  [methods](docs/popgen_methods.md).
+  $\hat\pi$, $\hat\theta_W$, Tajima's $D$ and the SFS from the all-sites VCFs.
+  It uses the estimators of pixy
+  ([Korunes and Samuk 2021](https://doi.org/10.1111/1755-0998.13326); with
+  $\hat\theta_W$ and $D$ as corrected by
+  [Bailey et al. 2025](https://doi.org/10.1111/1755-0998.14104)), and every
+  missing call, including alignment gaps, is missing data.
+  - Treating polymorphic deletions as missing data is known to bias these
+    estimators
+    ([Ramos-Onsins et al. 2026](https://doi.org/10.64898/2026.02.26.708357);
+    see also [Ferretti et al. 2012](https://doi.org/10.1534/genetics.112.139949)).
+  - In our simulations, $\hat\pi$ and $\hat\theta_W$ were a few percent low (up
+    to about 9% for $\hat\theta_W$), and Tajima's $D$ was barely affected.
+  - See [docs/popgen_stats.md](docs/popgen_stats.md) and the
+    [methods](docs/popgen_methods.md). The methods page also covers the
+    archived deletion-aware correction.
 
 ## Companion scripts
 

@@ -13,15 +13,6 @@ carry forward to the v1.x series.
 
 ### Added
 
-- `popgen_stats.py --genetic-map TABLE` / `--cm-per-mb RATE` with `--ne`
-  (beta). Each site is conditioned on its nearest deletion with linkage that
-  decays with genetic distance ($\rho = 4N_e r$). This replaces the assumption
-  that a window is one non-recombining genealogy. Tajima's $D$ then uses the
-  Ferretti et al. (2012) variance (`linkage_*` methods), so it is available in
-  every window. Decay factors for 3–64 haplotypes are precomputed by
-  simulation (`scripts/data/linkage_decay.tsv.gz`, built by
-  `scripts/linked_deletion.py`). See `docs/popgen_stats.md` and
-  `docs/popgen_methods.md`.
 - `max_local_divergence` (CLI: `--max-local-divergence`) masks a sample as
   missing (`.:N`) in each window where its mismatch rate to the reference is
   above the threshold. This catches locally non-homologous alignments that
@@ -32,6 +23,23 @@ carry forward to the v1.x series.
 
 ### Changed
 
+- `popgen_stats.py` now uses pixy's estimators (Korunes and Samuk 2021;
+  Bailey et al. 2025), and every missing call is missing data. Under this
+  approach $\hat\pi$ is summed differences over summed comparisons,
+  $\hat\theta_W$ is the mean of the per-site estimates, and Tajima's $D$ uses
+  Tajima's constants at the window's rounded mean call count. The
+  deletion-aware correction is removed. The bias it addressed is documented in
+  `docs/popgen_methods.md`: in simulations, $\hat\pi$ and $\hat\theta_W$ were a
+  few percent low and $D$ was barely affected.
+- Removed with it:
+  - `--deletion-block` and `--unaligned-as-missing`;
+  - the `tajima_d_method` column;
+  - `scripts/deletion_sfs.py`, `scripts/deletion_window.py` and
+    `scripts/ferretti_variance.py`.
+
+  The code, the derivations (`docs/popgen_derivations.pdf`) and an explainer
+  of the attempted extensions (`docs/absence_explainer.pdf`) are kept. The
+  code is at the git tag `deletion-correction-archive`.
 - The README is now a short introduction. Configuration, running, outputs,
   ARG-inference inputs and each companion script have their own pages under
   `docs/` (`configuration.md`, `running.md`, `outputs.md`, `arg_inference.md`,

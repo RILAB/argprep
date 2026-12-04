@@ -22,19 +22,13 @@ The last sample column is `sample_e`. The three annotated calls should be:
 5 GT:MC .:U
 ```
 
-Run the two analysis modes on the same VCF:
+Compute windowed statistics from the same VCF:
 
 ```bash
-python scripts/popgen_stats.py "$vcf" --window 4 -n 4 \
-  --out-prefix "$results/default"
-python scripts/popgen_stats.py "$vcf" --window 4 -n 4 \
-  --unaligned-as-missing --out-prefix "$results/unaligned_missing"
-diff -u "$results/default.sfs.tsv" "$results/unaligned_missing.sfs.tsv"
+python scripts/popgen_stats.py "$vcf" --window 4 -n 4 --out-prefix "$results/stats"
 ```
 
-The first window (positions 1–4) contains the gap and the aligned `N`, so
-its statistics agree across modes. The second window (positions 5–8)
-contains the unaligned call only. It uses deletion-conditioned Tajima's D
-by default and Ferretti's ordinary-missingness method with the flag.
-Both runs retain eight analyzed sites and have identical folded SFS tables.
-Use fresh output prefixes to rerun the statistics commands.
+All three causes of a missing call are treated as missing data, as in pixy.
+`sites_with_sv_calls` counts the gap (`.:G`) and the unaligned call (`.:U`), and
+`sites_with_unknown_calls` counts the aligned `N` (`.:N`). Use a fresh output
+prefix to rerun the command.

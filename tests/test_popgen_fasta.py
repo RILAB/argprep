@@ -9,7 +9,7 @@ from scripts.popgen_stats import fasta_contig, read_fasta, summarize_files
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "popgen_stats.py"
 SAMPLES = "abcde"
-# One genotype string per site (REF A, ALT C); "." a deletion, "N" missing.
+# One genotype string per site (REF A, ALT C); "." (FASTA "-") and "N" are missing.
 SITES = ["0011N", "0000N", "01N11", "00001", "..0NN", "..110", "00000",
          "..010", "10110", "0.0N0"]
 BASE = {"0": "A", "1": "C", ".": "-", "N": "N"}
@@ -41,16 +41,7 @@ def test_fasta_matches_equivalent_vcf(tmp_path, window):
     from_vcf = summarize_files([vcf], window=window)
     from_fasta = summarize_files([fasta], window=window, fasta=True)
     assert from_fasta == from_vcf
-    methods = {row["tajima_d_method"] for row in from_fasta[2]}
-    assert methods & {"analytic_deletion_window", "ferretti_2012", "classical"}
-
-
-def test_fasta_deletion_block_matches_vcf(tmp_path):
-    sites = ["..011", "..001", "..000", "..111"]
-    vcf = write_vcf(tmp_path / "chr1.vcf", sites)
-    fasta = write_fasta(tmp_path / "chr1.fa", sites)
-    assert (summarize_files([fasta], deletion_block=True, fasta=True)
-            == summarize_files([vcf], deletion_block=True))
+    assert any(row["tajima_d"] is not None for row in from_fasta[2])
 
 
 def test_fasta_characters_and_gzip(tmp_path):
@@ -59,10 +50,10 @@ def test_fasta_characters_and_gzip(tmp_path):
         handle.write(">s1\nacgT-\n>s2\nRYN?a\n>s3\nACGTA\n")
     records = list(read_fasta(path))
     assert [key for key, *_ in records] == [("region", i) for i in range(1, 6)]
-    counts, deleted, unknown, mask = records[4][1:]
-    assert (dict(counts), deleted, unknown, mask) == ({"A": 2}, 1, 0, ".cc")
-    # Lowercase bases are calls; IUPAC codes and ? are ordinary missingness.
-    assert [r[4] for r in records[:4]] == ["cNc", "cNc", "cNc", "cNc"]
+    counts, deleted, unknown = records[4][1:]
+    assert (dict(counts), deleted, unknown) == ({"A": 2}, 1, 0)
+    # Lowercase bases are calls; IUPAC codes and ? are counted as N.
+    assert [r[3] for r in records[:4]] == [1, 1, 1, 1]
 
 
 @pytest.mark.parametrize("name,contig", [
@@ -93,8 +84,6 @@ def test_fasta_option_errors(tmp_path):
         summarize_files([first, other], window=10, fasta=True)
     with pytest.raises(ValueError, match="--ancestral is not supported"):
         summarize_files([first], tmp_path / "states.tsv", window=10, fasta=True)
-    with pytest.raises(ValueError, match="does not apply"):
-        summarize_files([first], window=10, fasta=True, unaligned_as_missing=True)
 
 
 def test_parallel_fastas_match_serial(tmp_path):

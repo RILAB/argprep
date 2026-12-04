@@ -8,9 +8,7 @@ from pathlib import Path
 import msprime
 import pytest
 
-from scripts.ferretti_variance import variance_terms
-from scripts.popgen_stats import (WINDOW_STATS, expected, genotype_counts, project,
-                                  summarize_files)
+from scripts.popgen_stats import WINDOW_STATS, genotype_counts, project, summarize_files
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "popgen_stats.py"
 needs_htslib = pytest.mark.skipif(not (shutil.which("tabix") and shutil.which("bgzip")),
@@ -35,61 +33,46 @@ def vcf_text(samples, records):
     return "\n".join(lines) + "\n"
 
 
-def test_deletion_null():
-    assert expected(3, 1) == pytest.approx((47 / 36, 47 / 54))
-    assert expected(3, 0) == pytest.approx((1.5, 1))
-
-
 def test_projection():
     assert project({(4, 2): 1}, 3, True) == [0, 1]
     assert project({(4, 3): 1, (2, 1): 1}, 3, False) == [0, 0, 0.75, 0.25]
 
 
-@pytest.mark.parametrize("strict,deleted,unknown,mask", [
-    (False, 3, 1, "c..N."),
-    (True, 1, 3, "c.NNN"),
-])
-def test_vcf_missing_call_causes(strict, deleted, unknown, mask):
-    assert genotype_counts(
-        "GT:MC", "0\t.:G\t.:U\t.:N\t.", ["A"], 5, True,
-        unaligned_as_missing=strict,
-    ) == (Counter(A=1), deleted, unknown, mask)
-    assert genotype_counts(
-        "GT", "0\t.\tN", ["A"], 3, True, unaligned_as_missing=strict,
-    ) == (Counter(A=1), int(not strict), 1 + int(strict), "cNN" if strict else "c.N")
+def test_vcf_missing_call_causes():
+    # Only the QC columns tell dots from Ns: .:N is unknown, every other dot a dot.
+    assert genotype_counts("GT:MC", "0\t.:G\t.:U\t.:N\t.", ["A"], 5) == (Counter(A=1), 3, 1)
+    assert genotype_counts("GT", "0\t.\tN", ["A"], 3) == (Counter(A=1), 1, 1)
 
 
-@pytest.mark.parametrize("strict", [False, True])
 @pytest.mark.parametrize("alleles,calls", [
     (["A", "C"], ["0", "1", ".:G", ".:U", ".:N", ".", "N", "1"]),
     (["A"], [".:G", ".:G", "0", ".:N", "0", "0", "0", "0"]),
     (["N", "A"], ["0", "1", ".:U", ".:G", "1", "1", "0", "."]),
 ])
-def test_fast_missing_cause_path_matches_general_parser(strict, alleles, calls):
-    fast = genotype_counts("GT:MC", "\t".join(calls), alleles, len(calls), True,
-                           unaligned_as_missing=strict)
+def test_fast_missing_cause_path_matches_general_parser(alleles, calls):
+    fast = genotype_counts("GT:MC", "\t".join(calls), alleles, len(calls))
     general = genotype_counts("GT:MC:DP", "\t".join(f"{c}:5" if ":" in c else f"{c}::5"
                                                      for c in calls),
-                              alleles, len(calls), True, unaligned_as_missing=strict)
+                              alleles, len(calls))
     assert fast == general
 
 
 def test_invalid_missing_cause_is_reported():
     with pytest.raises(ValueError, match="invalid missing-call cause"):
-        genotype_counts("GT:MC", "0\t.:X", ["A"], 2, True)
+        genotype_counts("GT:MC", "0\t.:X", ["A"], 2)
 
 
-def test_unaligned_as_missing_changes_window_model(tmp_path):
-    path = tmp_path / "unaligned.vcf"
-    path.write_text(vcf_text("abcde", [
-        ("chr1", 1, "A", "C", "PASS", ("0", "0", "1", "1", ".:U")),
-        ("chr1", 2, "A", ".", "PASS", "00000"),
-    ]).replace("\tGT\t0\t0\t1\t1\t.:U", "\tGT:MC\t0\t0\t1\t1\t.:U"))
-    _, default_sfs, (default,) = summarize_files([path], window=WHOLE)
-    _, strict_sfs, (strict,) = summarize_files([path], window=WHOLE, unaligned_as_missing=True)
-    assert default_sfs == strict_sfs
-    assert default["tajima_d_method"] == "analytic_deletion_window"
-    assert strict["tajima_d_method"] == "ferretti_2012"
+def test_dots_and_ns_are_both_missing(tmp_path):
+    records = [("chr1", 1, "A", "C", "PASS", "0011."), ("chr1", 2, "A", "C", "PASS", "..011"),
+               ("chr1", 3, "A", ".", "PASS", "0.000")]
+    dots, ns = tmp_path / "dots.vcf", tmp_path / "ns.vcf"
+    dots.write_text(vcf_text("abcde", records))
+    ns.write_text(vcf_text("abcde", [r[:5] + (r[5].replace(".", "N"),) for r in records]))
+    _, dot_sfs, (dot_row,) = summarize_files([dots], window=WHOLE)
+    _, n_sfs, (n_row,) = summarize_files([ns], window=WHOLE)
+    assert dot_sfs == n_sfs
+    assert {c: dot_row[c] for c in WINDOW_STATS} == {c: n_row[c] for c in WINDOW_STATS}
+    assert (dot_row["sites_with_sv_calls"], n_row["sites_with_unknown_calls"]) == (3, 3)
 
 
 def test_missing_data_estimates_match_hand_calculation(tmp_path):
@@ -103,21 +86,23 @@ def test_missing_data_estimates_match_hand_calculation(tmp_path):
         ("chr1", 6, "A", "C,G", "PASS", "012N"),  # multiallelic
     ]))
     stats, spectrum = single_window(path)
-    a4, a3 = 1 + 1 / 2 + 1 / 3, 1 + 1 / 2
+    a4 = 1 + 1 / 2 + 1 / 3
     assert stats["analyzed_sites"] == 3
     assert stats["segregating_sites"] == 2
-    assert stats["pi"] == pytest.approx((2 * 3 / 12 + 2 * 4 / 12) / 3)
-    assert stats["theta_w"] == pytest.approx(2 / (2 * a4 + a3))
+    # Pixy: summed differences over summed comparisons, and the mean of the
+    # per-site Watterson estimates.
+    assert stats["pi"] == pytest.approx((3 + 0 + 4) / (6 + 3 + 6))
+    assert stats["theta_w"] == pytest.approx((1 / a4 + 1 / a4) / 3)
     assert stats["mean_called"] == pytest.approx(11 / 3)
-    # Call counts vary, so D uses the exact Ferretti et al. (2012) variance.
-    assert stats["tajima_d_method"] == "ferretti_2012"
-    sum_a, single, pair_total, covariance_total, _ = variance_terms(
-        {"cccc": 2, "cccN": 1})
-    theta, segregating = 2 / sum_a, 2
-    theta_squared = segregating * (segregating - 1) / (sum_a**2 + covariance_total)
-    contrast = (2 * 3 / 12 + 2 * 4 / 12) - segregating * 3 / sum_a
+    # Pixy: D uses Tajima's constants at the rounded mean call count, 11/3 -> 4.
+    n, segregating = 4, 2
+    a1, a2 = a4, 1 + 1 / 4 + 1 / 9
+    b1, b2 = (n + 1) / (3 * (n - 1)), 2 * (n * n + n + 3) / (9 * n * (n - 1))
+    c1, c2 = b1 - 1 / a1, b2 - (n + 2) / (a1 * n) + a2 / a1**2
+    e1, e2 = c1 / a1, c2 / (a1**2 + a2)
+    contrast = (3 / 6 + 4 / 6) - 2 / a4
     assert stats["tajima_d"] == pytest.approx(
-        contrast / (theta * single + theta_squared * pair_total) ** 0.5)
+        contrast / (e1 * segregating + e2 * segregating * (segregating - 1)) ** 0.5)
     assert (stats["vcf_sites"], stats["low_call_sites"], stats["multiallelic_sites"],
             stats["sites_with_unknown_calls"], stats["sites_with_sv_calls"]) == (5, 1, 1, 3, 0)
     assert spectrum == Counter({(4, 1): 1, (3, 0): 1, (4, 2): 1})
@@ -140,7 +125,6 @@ def test_classical_statistics_match_tskit(tmp_path):
 
     stats, _ = single_window(path)
     a1 = sum(1 / k for k in range(1, 10))
-    assert stats["tajima_d_method"] == "classical"
     assert stats["pi"] * length == pytest.approx(ts.diversity(mode="site", span_normalise=False))
     assert stats["theta_w"] * length == pytest.approx(
         ts.segregating_sites(mode="site", span_normalise=False) / a1)
@@ -220,18 +204,18 @@ def test_cli_writes_outputs_and_refuses_to_overwrite(tmp_path):
 
     no_window = subprocess.run(command[:-2], capture_output=True, text=True)
     assert no_window.returncode == 2
-    assert "--window is required" in no_window.stderr
+    assert "--window" in no_window.stderr
 
 
 @pytest.mark.parametrize("alleles,calls", [
     (["A", "C"], "0101N.0"),
     (["A"], "000N..0"),
-    (["N", "A"], "0011..1"),        # N allele counts as unknown, masked as N
+    (["N", "A"], "0011..1"),        # N allele counts as unknown
     (["A", "C", "G", "T"], "0123.N3"),
 ])
 def test_fast_genotype_path_matches_general_parser(alleles, calls):
-    fast = genotype_counts("GT", "\t".join(calls), alleles, len(calls), True)
-    general = genotype_counts("GT:DP", "\t".join(f"{c}:5" for c in calls), alleles, len(calls), True)
+    fast = genotype_counts("GT", "\t".join(calls), alleles, len(calls))
+    general = genotype_counts("GT:DP", "\t".join(f"{c}:5" for c in calls), alleles, len(calls))
     assert fast == general
 
 
@@ -295,10 +279,6 @@ def test_multiple_file_errors(tmp_path):
         summarize_files(paths)
     with pytest.raises(ValueError, match="more than once"):
         summarize_files([paths[0], paths[0]], window=WHOLE)
-    with pytest.raises(ValueError, match="exactly one input file"):
-        summarize_files(paths, deletion_block=True)
-    with pytest.raises(ValueError, match="exactly one input file"):
-        summarize_files(paths[:1], deletion_block=True, window=WHOLE)
     clash = tmp_path / "clash.vcf"
     clash.write_text(vcf_text("abc", POLARIZED_VCF[:1]))
     with pytest.raises(ValueError, match="contig chr1 appears in both"):
@@ -339,10 +319,8 @@ def test_window_rows_match_separate_single_windows(tmp_path):
                 want = pytest.approx(want)
             assert row[column] == want, (index, column)
         assert row["vcf_sites"] == len(records)
-    assert rows[1]["tajima_d_method"] == "ferretti_2012"
-    assert rows[2]["tajima_d_method"] == "no_segregating_sites"
-    # A deletion plus an N that is not uniform across the window.
-    assert rows[3]["tajima_d_method"] == "analytic_deletion_window"
+    assert rows[1]["tajima_d"] is not None
+    assert rows[2]["tajima_d"] is None  # no segregating sites
 
 
 def test_window_requires_sorted_vcf(tmp_path):
